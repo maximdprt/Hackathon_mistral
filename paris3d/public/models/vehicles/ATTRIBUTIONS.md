@@ -9,3 +9,6 @@
 | voiture.glb | sedan — Car Kit | Kenney (www.kenney.nl) | CC0 1.0 | Texture intégrée au GLB |
 
 Le modèle CC BY (metro.glb) doit être crédité dans l'interface (panneau « Crédits ») : « Métro : "Metro" par Elbolillo, CC BY 4.0 ».
+| ../landmarks/eiffel_tower.glb | "Eiffel Tower" — https://sketchfab.com/3d-models/eiffel-tower-6830e60d2c1048f2a33e92679664f652 | Johnson Martin (https://sketchfab.com/Johnson-Martin) | CC BY 4.0 | Matériaux spec/gloss convertis au chargement (plugin three.js) |
+
+La tour Eiffel (CC BY 4.0) doit aussi être créditée : « Tour Eiffel : "Eiffel Tower" par Johnson Martin, CC BY 4.0 ».
