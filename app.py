@@ -454,4 +454,19 @@ if __name__ == "__main__":
         NETWORK = None
         print("ZIP GTFS absent (GTFS_ZIP) : prototype T6 désactivé, vue Paris disponible.", flush=True)
     print(f"Paris : http://127.0.0.1:{port}/paris", flush=True)
+
+    def warm():
+        """Précalcule en continu véhicules et départs : l'appli n'attend jamais ClickHouse."""
+        from import_clickhouse import ClickHouse, paris_departures
+        from paris_live import snapshot as paris_snapshot
+        while True:
+            for key, ttl, fetch in (("Paris véhicules", 60, lambda: paris_snapshot(ClickHouse())),
+                                    ("Paris ClickHouse", 30, lambda: paris_departures(ClickHouse()))):
+                try:
+                    cached(key, ttl, fetch)
+                except Exception as error:  # le serveur ne doit jamais tomber
+                    print(f"Préchauffage {key} : {type(error).__name__}", flush=True)
+            time.sleep(20)
+
+    Thread(target=warm, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

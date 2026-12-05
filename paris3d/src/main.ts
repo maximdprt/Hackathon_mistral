@@ -87,6 +87,11 @@ const map = new maplibregl.Map({
   minZoom: 4,
   hash: true,
   canvasContextAttributes: { antialias: true },
+  // Chargement unique : gros cache de tuiles, pas de fondu, préchargement des niveaux voisins
+  maxTileCacheSize: 6000,
+  maxTileCacheZoomLevels: 8,
+  fadeDuration: 0,
+  refreshExpiredTiles: false,
 });
 
 const photoBuildings = new PhotoBuildingsLayer();
@@ -433,7 +438,10 @@ map.on('load', () => {
   applyAmbience();
   setupInspector();
   updateStats();
-  $('#loader').classList.add('hidden');
+  // L'écran de chargement reste jusqu'à ce que TOUT soit prêt (carte, modèles 3D, réseau, véhicules) : 45 s max
+  const firstIdle = new Promise<void>((r) => map.once('idle', () => r()));
+  const timeout = new Promise<void>((r) => setTimeout(r, 45000));
+  Promise.race([Promise.all([firstIdle, transport.ready]), timeout]).then(() => $('#loader').classList.add('hidden'));
 });
 map.on('idle', updateStats);
 
