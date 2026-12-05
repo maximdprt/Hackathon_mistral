@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Paris 3D · Transports en direct</title>
+    <meta name="description" content="Paris en 3D : bâtiments BD TOPO extrudés à leur hauteur réelle, relief LiDAR, arbres et plan CAD." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%230d1220%27/%3E%3Cpath d=%27M16 4 L19 28 H13 Z%27 fill=%27%23ffc14d%27/%3E%3Crect x=%2711%27 y=%2718%27 width=%2710%27 height=%272%27 fill=%27%23ffc14d%27/%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  </head>
+  <body>
+    <div id="map"></div>
+
+    <div id="loader"><div class="spinner"></div><span>Chargement de Paris…</span></div>
+
+    <aside id="panel">
+      <header>
+        <div>
+          <h1>PARIS<span>3D</span></h1>
+          <p class="subtitle">Bâtiments de France à hauteur réelle · relief LiDAR</p>
+        </div>
+        <button id="panel-toggle" aria-label="Replier le panneau">☰</button>
+      </header>
+
+      <div class="panel-body">
+        <section>
+          <div class="row between">
+            <span class="label">Heure</span>
+            <span id="clock" class="mono">--:--</span>
+          </div>
+          <input id="hour" type="range" min="0" max="23.99" step="0.05" value="12" />
+          <div class="row between small">
+            <label class="check"><input id="live" type="checkbox" checked /> Temps réel</label>
+            <span id="sun-info" class="mono muted"></span>
+          </div>
+        </section>
+
+        <section id="transport">
+          <div class="row between">
+            <span class="label">Transports en direct</span>
+            <span id="tr-count" class="mono small muted"></span>
+          </div>
+          <div id="tr-modes" class="tr-modes"></div>
+          <p id="tr-status" class="small">Chargement des véhicules…</p>
+          <p id="tr-selection" class="small muted">Clique sur une rame ou un bus pour le suivre.</p>
+          <button id="tr-follow" class="action" hidden>Suivre ce véhicule</button>
+          <div id="tr-alerts" class="small tr-alerts"></div>
+        </section>
+
+        <section>
+          <span class="label">Couleur des bâtiments</span>
+          <div class="segmented">
+            <button data-color-mode="realiste" class="active">Réaliste</button>
+            <button data-color-mode="hauteur">Hauteur</button>
+            <button data-color-mode="usage">Usage</button>
+          </div>
+          <div id="legend-height" class="legend-ramp" hidden>
+            <div class="ramp"></div>
+            <div class="row between mono small"><span>0 m</span><span>50</span><span>150</span><span>220+</span></div>
+          </div>
+          <div id="legend-usage" class="legend-usage small" hidden>
+            <span><i style="background:#e9e2d4"></i>Habitat</span>
+            <span><i style="background:#4cc9f0"></i>Public</span>
+            <span><i style="background:#f72585"></i>Commerce</span>
+            <span><i style="background:#8d99ae"></i>Industrie</span>
+            <span><i style="background:#c77dff"></i>Culte</span>
+            <span><i style="background:#ffb703"></i>Monument</span>
+          </div>
+        </section>
+
+        <section>
+          <div class="row between">
+            <span class="label">Exagération du relief</span>
+            <span id="exaggeration-value" class="mono">×1.5</span>
+          </div>
+          <input id="exaggeration" type="range" min="1" max="5" step="0.1" value="1.5" />
+        </section>
+
+        <section class="toggles">
+          <span class="label">Couches</span>
+          <label class="check"><input type="checkbox" data-toggle="buildings" checked /> Bâtiments 3D <em>IGN BD TOPO</em></label>
+          <label class="check"><input type="checkbox" data-toggle="detail" checked /> Façades &amp; toits photo <em>zoom 15+</em></label>
+          <label class="check"><input type="checkbox" data-toggle="photo" checked /> Photo aérienne <em>IGN 20 cm</em></label>
+          <label class="check"><input type="checkbox" data-toggle="trees" checked /> Arbres 3D <em>Paris</em></label>
+          <label class="check"><input type="checkbox" data-toggle="eiffel" checked /> Tour Eiffel détaillée</label>
+          <label class="check"><input type="checkbox" data-toggle="terrain" checked /> Relief du terrain <em>LiDAR</em></label>
+          <label class="check"><input type="checkbox" data-toggle="hillshade" checked /> Ombrage du relief</label>
+          <label class="check"><input type="checkbox" data-toggle="dxf" /> Plan CAD <em>paris.dxf · IDF</em></label>
+          <label class="check"><input type="checkbox" data-toggle="labels" checked /> Libellés</label>
+        </section>
+
+        <section>
+          <span class="label">Rechercher une ville ou une adresse</span>
+          <div class="search">
+            <input id="search" type="search" placeholder="Lyon, Bordeaux, 12 rue de Rivoli…" autocomplete="off" />
+            <ul id="search-results" hidden></ul>
+          </div>
+          <span class="label">Villes</span>
+          <div id="cities" class="chips"></div>
+          <span class="label">Paris</span>
+          <div id="places" class="chips"></div>
+          <div class="row gap">
+            <button id="tour" class="action">▶ Visite guidée</button>
+            <button id="orbit" class="action">⟳ Orbite</button>
+          </div>
+        </section>
+
+        <p id="stats" class="mono small muted"></p>
+      </div>
+    </aside>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
