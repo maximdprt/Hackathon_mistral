@@ -41,6 +41,7 @@ aside{padding-top:60px;background:linear-gradient(#56260f 60px,#fffaf4 60px)}
 .brand-mark{display:inline-block;width:42px;height:42px;flex:none;vertical-align:middle;background:center/contain no-repeat url("data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27%20viewBox=%270%200%2064%2064%27%3E%3Crect%20width=%2764%27%20height=%2764%27%20rx=%2718%27%20fill=%27%23ae4216%27/%3E%3Cpath%20d=%27M15%2044h10c9%200%2012-24%2021-24h3M15%2020h10c9%200%2012%2024%2021%2024h3%27%20fill=%27none%27%20stroke=%27%23ffe0bf%27%20stroke-width=%274%27%20stroke-linecap=%27round%27/%3E%3Cg%20fill=%27%23fffaf4%27%20stroke=%27%23ae4216%27%20stroke-width=%271.5%27%3E%3Ccircle%20cx=%2715%27%20cy=%2720%27%20r=%274%27/%3E%3Ccircle%20cx=%2715%27%20cy=%2744%27%20r=%274%27/%3E%3Ccircle%20cx=%2749%27%20cy=%2720%27%20r=%274%27/%3E%3Ccircle%20cx=%2749%27%20cy=%2744%27%20r=%274%27/%3E%3C/g%3E%3C/svg%3E")}
 header .brand-mark{margin-right:9px}
 .welcome-icon.brand-mark{width:64px;height:64px;background-color:transparent}
+[hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -56,12 +57,17 @@ header .brand-mark{margin-right:9px}
 <select id="network-options" aria-label="Réseaux correspondants"></select>
 <button id="network-open" type="button" disabled>Ouvrir</button>
 <p id="network-status" role="status"></p></details>
+<div id="rail-legend" hidden>
+<label><input id="rail-fast" type="checkbox" checked> <span style="color:#b34315">●</span> Lignes à grande vitesse</label><br>
+<label><input id="rail-classic" type="checkbox" checked> <span style="color:#525d77">●</span> Voies classiques</label>
+<p class="note">Clique sur une voie pour l’isoler. <a href="https://ressources.data.sncf.com/explore/dataset/lignes-par-statut/" target="_blank" rel="noopener">Source SNCF Réseau</a></p>
+</div>
 <div id="modes" aria-label="Modes de transport"></div>
 <input id="search" type="search" aria-label="Rechercher une ligne" placeholder="Rechercher une ligne…">
 <div id="routes" aria-label="Lignes du réseau"></div>
 <label><input id="show-stops" type="checkbox"> Afficher les arrêts</label></section>
 <section class="panel"><h2>Circulation</h2><p id="vehicles-status" role="status">Chargement des véhicules…</p>
-<p class="note">Positions estimées à partir des passages PRIM.</p><p id="status" role="status"></p>
+<p id="prim-note" class="note">Positions estimées à partir des passages PRIM.</p><p id="status" role="status"></p>
 <details id="live-details"><summary>Prochains passages et alertes</summary><ul id="live-items"></ul></details></section>
 <section class="panel"><h2>Suivi</h2><p id="selection">Sélectionne une ligne ou un véhicule sur la carte.</p>
 <button type="button" id="follow" aria-pressed="false" hidden>Suivre ce véhicule</button>
@@ -278,6 +284,11 @@ async function loadCity(next){
     const data = await response.json();
     if (request !== cityRequest) return;
     city = next;
+    const railView = city === 'sncf';
+    document.querySelector('#rail-legend').hidden = !railView;
+    document.querySelector('#modes').hidden = railView;
+    document.querySelector('#search').hidden = railView;
+    document.querySelector('#prim-note').hidden = city !== 'paris';
     map.getSource('mobility-live').setData(empty);
     cityBounds = regional || next === 'sncf' ? coverage(data.features) : cities[city]?.[1];
     if (next === 'sncf') {
@@ -295,7 +306,7 @@ async function loadCity(next){
     document.querySelector('#show-stops').disabled = city !== 'paris';
     if(city !== 'paris'){
       vehicleStatus.textContent = 'Chargement des positions publiées…';
-      status.textContent = next === 'sncf' ? 'Réseau national · les traits relient les gares desservies.' : 'Certains tracés relient les arrêts du GTFS.';
+      status.textContent = next === 'sncf' ? 'Voies exploitées · les LGV sont indiquées en orange.' : 'Certains tracés relient les arrêts du GTFS.';
     } else {
       refresh();
     }
@@ -354,12 +365,17 @@ async function reloadMobility(){
 }
 
 function drawNetwork(){
-  const available = network.filter(f => enabled.has(f.properties.mode));
+  const railwayView = city === 'sncf';
+  const fast = document.querySelector('#rail-fast').checked;
+  const classic = document.querySelector('#rail-classic').checked;
+  const available = network.filter(f => railwayView
+    ? f.properties.railway === 'LGV' ? fast : classic
+    : enabled.has(f.properties.mode));
   const search = document.querySelector('#search').value.trim().toLowerCase();
   const buttons = document.querySelector('#routes');
   buttons.replaceChildren();
   document.querySelector('#count').textContent = available.length + ' lignes';
-  for(const {properties:p} of available){
+  for(const {properties:p} of railwayView ? [] : available){
     if(!(labels[p.mode]+' '+p.line).toLowerCase().includes(search)) continue;
     const btn=document.createElement('button');
     btn.textContent=modeAbbrev[p.mode]+' '+p.line;
@@ -372,9 +388,14 @@ function drawNetwork(){
     map.getSource('network').setData(collection(available));
     map.setPaintProperty('network','line-opacity',focusLine?
       ['case',['==',['get','id'],focusLine],1,.09]:
-      ['case',['==',['get','mode'],'bus'],.48,.93]);
+      ['case',['==',['get','mode'],'bus'],.48, railwayView ? .78 : .93]);
+    map.setPaintProperty('network','line-width', railwayView
+      ? ['interpolate',['linear'],['zoom'],5,['case',['==',['get','railway'],'LGV'],2,0.65],10,['case',['==',['get','railway'],'LGV'],3.6,1.8]]
+      : ['interpolate',['linear'],['zoom'],10,['case',['==',['get','mode'],'bus'],.65,2],15,['case',['==',['get','mode'],'bus'],2.4,5]]);
   }
 }
+document.querySelector('#rail-fast').onchange = () => chooseLine(null);
+document.querySelector('#rail-classic').onchange = () => chooseLine(null);
 function chooseLine(p){
   focusLine=p?.id;
   selected=selectedVehicle=undefined;
@@ -743,7 +764,7 @@ map.on('load', () => {
   setInterval(reloadMobility,20000);
   const citySelector = document.querySelector('#city');
   for(const [id,[name]] of Object.entries(cities)) citySelector.add(new Option(name,id));
-  citySelector.add(new Option('France · TGV, TER et Intercités','sncf'), 1);
+  citySelector.add(new Option('France · Réseau ferroviaire','sncf'), 1);
   citySelector.onchange = () => loadCity(citySelector.value);
   loadCity('paris');
   fetch('/api/mobility-catalog').then(response=>{
