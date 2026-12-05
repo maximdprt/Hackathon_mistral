@@ -58,6 +58,7 @@ interface TileMesh {
   key: string; z: number; x: number; y: number;
   vao: WebGLVertexArrayObject | null; vbo: WebGLBuffer | null; ibo: WebGLBuffer | null; count: number; u32: boolean;
   ortho: WebGLTexture | null;
+  orthoReady?: Promise<void>;
   lastUsed: number;
 }
 
@@ -371,6 +372,51 @@ export class PhotoBuildingsLayer implements CustomLayerInterface {
   private frame = 0;
   private look: BuildingLook | null = null;
   enabled = true;
+  /** Mode ville : tuiles z16 fixes (qualité maximale partout, aucun changement de niveau de détail). */
+  private locked: { z: number; x: number; y: number; d: number }[] | null = null;
+  private lockedKeys = new Set<string>();
+
+  /** Fixe la zone de la ville (centre lon/lat, rayon en m) : toutes ses tuiles z16. */
+  lock(center: [number, number], radius: number) {
+    const mc = MercatorCoordinate.fromLngLat(center);
+    const mPerMerc = 1 / mc.meterInMercatorCoordinateUnits();
+    const n = 2 ** NEAR_Z;
+    const r = Math.ceil((radius / mPerMerc) * n) + 1;
+    const cx = Math.floor(mc.x * n), cy = Math.floor(mc.y * n);
+    const out: { z: number; x: number; y: number; d: number }[] = [];
+    for (let x = cx - r; x <= cx + r; x++) for (let y = cy - r; y <= cy + r; y++) {
+      const dx = Math.max(x / n - mc.x, 0, mc.x - (x + 1) / n), dy = Math.max(y / n - mc.y, 0, mc.y - (y + 1) / n);
+      const d = Math.hypot(dx, dy) * mPerMerc;
+      if (d <= radius) out.push({ z: NEAR_Z, x, y, d });
+    }
+    this.locked = out.sort((a, b) => a.d - b.d);
+    this.lockedKeys = new Set(out.map((t) => `${t.z}/${t.x}/${t.y}`));
+  }
+  unlock() { this.locked = null; this.lockedKeys.clear(); this.evict(); }
+  get lockedCount() { return this.locked?.length ?? 0; }
+
+  /** Télécharge et construit toutes les tuiles de la ville (géométrie + orthophotos), avec progression. */
+  async preload(onProgress?: (done: number, total: number) => void) {
+    const list = this.locked ?? [];
+    let done = 0;
+    let next = 0;
+    const worker = async () => {
+      while (next < list.length) {
+        const t = list[next++];
+        const key = `${t.z}/${t.x}/${t.y}`;
+        for (let attempt = 0; attempt < 3 && !this.tiles.get(key); attempt++) {
+          if (!this.pending.has(key)) {
+            this.pending.add(key);
+            try { await this.load(t.z, t.x, t.y, key); } finally { this.pending.delete(key); }
+          } else await new Promise((r) => setTimeout(r, 200));
+        }
+        await this.tiles.get(key)?.orthoReady;
+        onProgress?.(++done, list.length);
+      }
+    };
+    await Promise.all(Array.from({ length: 8 }, worker));
+    this.map.triggerRepaint();
+  }
 
   setLook(look: BuildingLook) {
     this.look = look;
@@ -405,6 +451,13 @@ export class PhotoBuildingsLayer implements CustomLayerInterface {
 
   // ---------- choix des tuiles à afficher
   private wantedTiles() {
+    if (this.locked) {
+      // mode ville : toutes les tuiles visibles de la zone, toujours en z16
+      const bounds = this.map.getBounds();
+      const ne = MercatorCoordinate.fromLngLat(bounds.getNorthEast()), sw = MercatorCoordinate.fromLngLat(bounds.getSouthWest());
+      const n = 2 ** NEAR_Z, pad = 2 / n;
+      return this.locked.filter((t) => (t.x + 1) / n >= sw.x - pad && t.x / n <= ne.x + pad && (t.y + 1) / n >= ne.y - pad && t.y / n <= sw.y + pad);
+    }
     const c = this.map.getCenter();
     const mc = MercatorCoordinate.fromLngLat(c);
     const mPerMerc = 1 / mc.meterInMercatorCoordinateUnits();
@@ -491,7 +544,7 @@ export class PhotoBuildingsLayer implements CustomLayerInterface {
         gl.bindVertexArray(null);
         gl.bindBuffer(gl.ARRAY_BUFFER, null);
         Object.assign(entry, { vao, vbo, ibo, count: mesh.count, u32: mesh.indices instanceof Uint32Array });
-        this.loadOrtho(entry);
+        entry.orthoReady = this.loadOrtho(entry);
       }
     } catch {
       // réseau : la tuile sera redemandée plus tard
@@ -544,9 +597,9 @@ export class PhotoBuildingsLayer implements CustomLayerInterface {
   }
 
   private evict() {
-    if (this.tiles.size <= MAX_CACHE) return;
-    const sorted = [...this.tiles.values()].sort((a, b) => a.lastUsed - b.lastUsed);
-    for (const t of sorted.slice(0, this.tiles.size - MAX_CACHE)) {
+    if (this.tiles.size <= MAX_CACHE + this.lockedKeys.size) return;
+    const sorted = [...this.tiles.values()].filter((t) => !this.lockedKeys.has(t.key)).sort((a, b) => a.lastUsed - b.lastUsed);
+    for (const t of sorted.slice(0, Math.max(0, this.tiles.size - MAX_CACHE - this.lockedKeys.size))) {
       this.disposeTile(t);
       this.tiles.delete(t.key);
     }
