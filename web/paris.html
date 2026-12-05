@@ -49,6 +49,7 @@ header .brand-mark{margin-right:9px}
 <aside>
 <header><button id="mobile" aria-expanded="true">Replier</button><span class="brand-mark" aria-hidden="true"></span><small>ATLAS DES TRANSPORTS</small><h1>Paris en lignes</h1><p>Paris et proche couronne</p></header>
 <section class="panel"><h2>Réseau <span id="count"></span></h2>
+<label for="city">Ville</label> <select id="city"><option value="paris">Paris</option></select>
 <div id="modes" aria-label="Modes de transport"></div>
 <input id="search" type="search" aria-label="Rechercher une ligne" placeholder="Rechercher une ligne…">
 <div id="routes" aria-label="Lignes du réseau"></div>
@@ -203,7 +204,46 @@ const tramCars = [
 const point = (coordinates, properties) => ({type:'Feature',geometry:{type:'Point',coordinates},properties});
 const collection = features => ({type:'FeatureCollection',features});
 
-let network = [], focusLine;
+let network = [], focusLine, city = 'paris', cityBounds, cityRequest = 0;
+const cities = {
+  lyon:['Lyon',[4.66,45.64,5,45.86]], lille:['Lille',[2.89,50.51,3.26,50.75]],
+  toulouse:['Toulouse',[1.30,43.50,1.56,43.70]], bordeaux:['Bordeaux',[-.74,44.73,-.42,44.95]],
+  nantes:['Nantes',[-.72,47.13,-.39,47.32]], nice:['Nice',[7.10,43.61,7.36,43.80]],
+  montpellier:['Montpellier',[3.75,43.53,4.02,43.73]], rennes:['Rennes',[-1.80,48.02,-1.54,48.20]]
+};
+function fitCity(){
+  const [west,south,east,north] = cityBounds || bounds;
+  map.fitBounds([[west,south],[east,north]],{padding:26,pitch:0,bearing:0});
+}
+async function loadCity(next){
+  const request = ++cityRequest;
+  try {
+    const response = await fetch(next === 'paris' ? '/api/paris/network' : '/api/network/'+next);
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (request !== cityRequest) return;
+    city = next;
+    cityBounds = cities[city]?.[1];
+    network = data.features.sort((a,b)=>Object.keys(labels).indexOf(a.properties.mode)-Object.keys(labels).indexOf(b.properties.mode)
+      || a.properties.line.localeCompare(b.properties.line,'fr',{numeric:true}));
+    palette.clear();
+    for(const {properties:p} of network) palette.set(p.id,p.color);
+    document.querySelector('#show-stops').disabled = city !== 'paris';
+    if(city !== 'paris'){
+      vehicleStatus.textContent = 'Tracés GTFS · suivi des véhicules disponible à Paris';
+      status.textContent = 'Certains tracés relient les arrêts du GTFS.';
+    } else {
+      refresh();
+    }
+    chooseLine(null);
+    render();
+    if(request>1) fitCity();
+  } catch {
+    if(request !== cityRequest) return;
+    document.querySelector('#city').value = city;
+    document.querySelector('#count').textContent = 'Tracés indisponibles';
+  }
+}
 const palette = new Map();
 const lineColor = row => palette.get(row.line_id) || colors[modeOf(row.mode)];
 function drawNetwork(){
@@ -235,7 +275,7 @@ function chooseLine(p){
   list.replaceChildren(); traffic.replaceChildren(); alertRequest++;
   map.getSource('selected-line')?.setData(empty);
   caption.textContent=p ? labels[p.mode]+' '+p.line : 'Sélectionne une ligne ou un véhicule sur la carte.';
-  if(p) showAlerts({line:p.line,line_id:p.id});
+  if(p && city === 'paris') showAlerts({line:p.line,line_id:p.id});
   drawNetwork();
 }
 document.querySelector('#overview').onclick=()=>{
@@ -243,7 +283,7 @@ document.querySelector('#overview').onclick=()=>{
   document.querySelectorAll('#modes input').forEach(e=>e.checked=true);
   document.querySelector('#search').value='';
   chooseLine(null); render();
-  map.fitBounds([[bounds[0],bounds[1]],[bounds[2],bounds[3]]],{padding:26,pitch:0,bearing:0});
+  fitCity();
 };
 document.querySelector('#mobile').onclick=e=>{
   const closed=document.querySelector('aside').classList.toggle('collapsed');
@@ -396,7 +436,7 @@ function animateVehicles() {
   const trams = [];
   const zoom = map.getZoom();
   const viewport = map.getBounds();
-  if (live) {
+  if (live && city === 'paris') {
     const now = live.now + (performance.now() - live.received) / 1000;
     for (const vehicle of live.vehicles) {
       const mode = modeOf(vehicle.mode);
@@ -460,7 +500,7 @@ async function refreshVehicles() {
       map.getSource('selected-line').setData(empty);
     }
   } catch {
-    if (request === generation && !live) vehicleStatus.textContent = 'Suivi des véhicules momentanément indisponible.';
+    if (request === generation && !live && city === 'paris') vehicleStatus.textContent = 'Suivi des véhicules momentanément indisponible.';
   }
 }
 const status = document.querySelector('#status');
@@ -499,7 +539,7 @@ async function showAlerts(row) {
 function render() {
   const features = [];
   if (map.getSource('departures')) {
-    const showStops = document.querySelector('#show-stops').checked;
+    const showStops = city === 'paris' && document.querySelector('#show-stops').checked;
     for (const [id, stop] of stops) {
       const row = stop.calls.find(call => enabled.has(modeOf(call.mode)));
       if (row && showStops) features.push({type:'Feature',geometry:{type:'Point',coordinates:[row.lon,row.lat]},
@@ -554,6 +594,7 @@ async function refresh() {
       next.get(row.id).calls.push(row);
     }
     stops = next;
+    if (city !== 'paris') return;
     if (data.updatedAt) {
       const age = Math.max(0, Math.floor((Date.now() / 1000 - data.updatedAt) / 60));
       status.textContent = stops.size + ' points d’arrêt · Capture PRIM il y a ' + age + ' min'
@@ -563,7 +604,7 @@ async function refresh() {
     }
     render();
   } catch {
-    status.textContent = 'Les données ClickHouse sont momentanément indisponibles.';
+    if (city === 'paris') status.textContent = 'Les données ClickHouse sont momentanément indisponibles.';
   }
 }
 
@@ -579,12 +620,10 @@ map.on('load', () => {
   map.addLayer({id:'network',type:'line',source:'network',
     layout:{'line-join':'round','line-cap':'round','line-sort-key':['case',['==',['get','mode'],'bus'],0,1]},
     paint:{'line-color':['get','color'],'line-width':['interpolate',['linear'],['zoom'],10,['case',['==',['get','mode'],'bus'],.65,2],15,['case',['==',['get','mode'],'bus'],2.4,5]]}});
-  fetch('/api/paris/network').then(r=>r.json()).then(data=>{
-    network=data.features.sort((a,b)=>Object.keys(labels).indexOf(a.properties.mode)-Object.keys(labels).indexOf(b.properties.mode)
-      || a.properties.line.localeCompare(b.properties.line,'fr',{numeric:true}));
-    for(const {properties:p} of network) palette.set(p.id,p.color);
-    drawNetwork();
-  }).catch(()=>document.querySelector('#count').textContent='Tracés indisponibles');
+  const citySelector = document.querySelector('#city');
+  for(const [id,[name]] of Object.entries(cities)) citySelector.add(new Option(name,id));
+  citySelector.onchange = () => loadCity(citySelector.value);
+  loadCity('paris');
   map.on('click','network',event=>{
     if(map.queryRenderedFeatures(event.point,{layers:['vehicles','vehicle-icons','vehicle-models','vehicle-labels','departures']}).length) return;
     chooseLine(event.features[0].properties);
