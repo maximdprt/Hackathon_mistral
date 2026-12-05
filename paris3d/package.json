@@ -1,0 +1,28 @@
+{
+  "name": "paris3d",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "data": "npm run data:dxf && npm run data:trees",
+    "data:dxf": "node --max-old-space-size=8192 scripts/build-dxf-tiles.mjs ../paris/paris.dxf public/data/paris-dxf.pmtiles",
+    "data:trees": "node --max-old-space-size=8192 scripts/build-trees.mjs public/data/paris-trees.pmtiles"
+  },
+  "dependencies": {
+    "@mapbox/vector-tile": "3.0.0",
+    "earcut": "3.2.4",
+    "maplibre-gl": "6.19.0",
+    "pbf": "5.1.3",
+    "pmtiles": "4.5.0"
+  },
+  "devDependencies": {
+    "geojson-vt": "5.0.4",
+    "proj4": "2.23.0",
+    "typescript": "7.0.2",
+    "vite": "8.3.8",
+    "vt-pbf": "3.1.3"
+  }
+}
