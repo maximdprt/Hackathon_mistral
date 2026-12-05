@@ -8,6 +8,28 @@
 <script src="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.js"></script>
 <style>
 *{box-sizing:border-box}body{margin:0;color:#182922;background:#f6f7f1;font:14px Inter,"Helvetica Neue",sans-serif}#map{position:fixed;inset:0 0 0 320px}aside{position:fixed;inset:0 auto 0 0;width:320px;background:#fafbf7;border-right:1px solid #c5cdc3;overflow:auto;z-index:2}header{background:#152e27;color:white;padding:28px 22px 23px}header small{font:600 11px monospace;letter-spacing:.14em;color:#b5ed9e}h1{font-size:38px;letter-spacing:-.065em;margin:10px 0 3px}header p{margin:0;color:#d0ded2}section.panel,details{padding:18px 22px;border-bottom:1px solid #d5dcd3}h2,summary{font-size:15px;margin:0 0 10px;letter-spacing:-.025em}summary{cursor:pointer;font-weight:650}p{line-height:1.45;margin:7px 0}#modes{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}#modes label{padding:6px 9px;border:1px solid #c6d1c5;border-radius:20px;cursor:pointer;background:white}#modes input{accent-color:#195640}.mode-dot{display:none}input[type=search]{width:100%;padding:10px;border:1px solid #c2cec2;border-radius:7px;background:white}#routes{display:flex;gap:5px;flex-wrap:wrap;max-height:150px;overflow:auto;padding:8px 0}button{cursor:pointer}#routes button{border:1px solid #cdd5cc;border-left:5px solid var(--ink);background:white;color:#203a2e;border-radius:4px;padding:4px 7px;font-weight:650}#routes button[aria-pressed=true],#follow{background:#173d30;color:white}#follow{padding:8px;border:0;border-radius:5px}#vehicles-status{font-weight:680}#status,.note{font-size:12px;color:#51665a}ul{padding-left:18px}#count{font:600 12px monospace;color:#45644d}#overview{position:absolute;bottom:30px;right:12px;background:#fff;border:1px solid #aebfb2;border-radius:22px;padding:9px 14px;box-shadow:0 2px 8px #18352722}#mobile{display:none}@media(max-width:700px){#map{inset:0}aside{inset:auto 0 0;width:auto;max-height:48dvh;border-radius:16px 16px 0 0;box-shadow:0 -4px 20px #132f241a}header{padding:12px 18px}h1{font-size:25px;margin:2px 0}header p{display:none}#mobile{display:block;float:right;background:transparent;color:white;border:1px solid #80968b;padding:6px;border-radius:5px}aside.collapsed>:not(header){display:none}section.panel,details{padding:10px 18px}#overview{top:12px;bottom:auto;left:12px;right:auto}}
+#views{position:fixed;z-index:5;left:16px;top:14px;display:flex;gap:4px;padding:4px;background:#e6eee6;border-radius:12px}
+#views button,.prompts button,#new-chat{font:inherit;border:0;border-radius:8px;padding:8px 13px;background:transparent;color:#214436}
+#views button[aria-selected=true]{background:#173d30;color:white}
+aside{padding-top:60px;background:linear-gradient(#152e27 60px,#fafbf7 60px)}
+#assistant{position:fixed;inset:62px 0 0;background:#f8faf6;z-index:4;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+#assistant[hidden]{display:none}
+.chat-top{background:transparent;color:#182922;border-bottom:1px solid #e0e7de;padding:12px 24px;display:flex;justify-content:space-between;align-items:center}
+#new-chat,.prompts button{border:1px solid #cddacd;background:#fff}
+#chat-scroll{overflow:auto;padding:24px}
+#welcome,#messages,#composer{max-width:720px;width:100%;margin:auto}
+#welcome{padding:clamp(20px,12vh,130px) 0}
+#welcome h2{font-size:clamp(28px,5vw,46px);line-height:1.04}
+.prompts{display:flex;flex-wrap:wrap;gap:8px;margin-top:24px}
+#messages{display:flex;flex-direction:column;gap:20px}
+.message{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;margin:0}
+.message.user{align-self:flex-end;background:#e1eee0;padding:10px 15px;border-radius:16px;max-width:85%}
+#composer{padding:0 16px 16px}
+.chat-input{display:flex;align-items:center;gap:10px;padding:10px;background:white;border:1px solid #cddacd;border-radius:17px}
+#question{flex:1;min-width:0;resize:vertical;border:0;font:inherit;padding:8px;background:transparent}
+#send{border:0;border-radius:10px;padding:10px;background:#173d30;color:#fff}
+#send:disabled{opacity:.55}
+@media(max-width:700px){#views{inset:auto 0 0;justify-content:center;border-radius:0;padding:6px 6px max(6px,env(safe-area-inset-bottom))}#views button{flex:1}aside{bottom:49px;padding-top:0;background:#fafbf7}#assistant{inset:0 0 calc(46px + env(safe-area-inset-bottom))}#chat-scroll{padding:16px}}
 </style>
 </head>
 <body>
@@ -26,7 +48,110 @@
 <button type="button" id="follow" aria-pressed="false" hidden>Suivre ce véhicule</button>
 <ul id="departures"></ul><section id="traffic" aria-live="polite"></section></section>
 </aside>
+<nav id="views" role="tablist" aria-label="Vues de Paris en lignes">
+  <button id="map-tab" type="button" role="tab" aria-selected="true">Carte</button>
+  <button id="chat-tab" type="button" role="tab" aria-selected="false" aria-controls="assistant">Assistant</button>
+</nav>
+<section id="assistant" role="tabpanel" aria-labelledby="chat-tab" hidden>
+  <header class="chat-top"><strong>Assistant transport · Mistral</strong><button id="new-chat" type="button">Nouvelle discussion</button></header>
+  <div id="chat-scroll">
+    <div id="welcome">
+      <h2>Où veux-tu aller ?</h2>
+      <p>Itinéraires, durées et perturbations en Île-de-France.</p>
+      <div class="prompts">
+        <button type="button">De Gare de Lyon à République maintenant</button>
+        <button type="button">Y a-t-il des perturbations sur le T6 ?</button>
+        <button type="button">Combien de temps de La Défense à Châtelet ?</button>
+      </div>
+    </div>
+    <div id="messages" role="log" aria-live="polite"></div>
+  </div>
+  <form id="composer">
+    <div class="chat-input"><textarea id="question" rows="2" maxlength="1600" required aria-label="Ta question" placeholder="Pose une question sur ton trajet…"></textarea><button id="send">Envoyer</button></div>
+    <p id="chat-status" class="note" role="status"></p>
+  </form>
+</section>
 <script>
+{
+  const get = id => document.getElementById(id);
+  const tabs = [get('map-tab'), get('chat-tab')];
+  const question = get('question');
+  const log = get('messages');
+  const state = get('chat-status');
+  const send = get('send');
+  const history = [];
+  function select(index, focus = false) {
+    tabs.forEach((tab, i) => {
+      tab.setAttribute('aria-selected', String(i === index));
+      tab.tabIndex = i === index ? 0 : -1;
+    });
+    get('assistant').hidden = index === 0;
+    for (const element of [get('map'), get('overview'), document.querySelector('aside')]) element.inert = index === 1;
+    if (focus) tabs[index].focus();
+  }
+  tabs.forEach((tab, i) => {
+    tab.onclick = () => select(i);
+    tab.onkeydown = event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      select(event.key === 'Home' ? 0 : event.key === 'End' ? 1 : 1-i, true);
+    };
+  });
+  select(0);
+  function message(role, content) {
+    const row = document.createElement('p');
+    row.className = 'message ' + role;
+    row.textContent = content;
+    log.append(row);
+    row.scrollIntoView({block:'end'});
+    return row;
+  }
+  get('new-chat').onclick = () => {
+    history.length = 0;
+    log.replaceChildren();
+    get('welcome').hidden = false;
+    question.value = state.textContent = '';
+    question.focus();
+  };
+  document.querySelectorAll('.prompts button').forEach(button => {
+    button.onclick = () => { question.value = button.textContent; question.focus(); };
+  });
+  question.onkeydown = event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      get('composer').requestSubmit();
+    }
+  };
+  get('composer').onsubmit = async event => {
+    event.preventDefault();
+    const content = question.value.trim();
+    if (!content || send.disabled) return;
+    const user = {role:'user', content};
+    get('welcome').hidden = true;
+    const row = message(user.role, content);
+    question.value = '';
+    send.disabled = get('new-chat').disabled = true;
+    state.textContent = 'Recherche en cours…';
+    try {
+      const response = await fetch('/api/paris/chat', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify([...history.slice(-6), user])
+      });
+      if (!response.ok) throw new Error();
+      const {answer} = await response.json();
+      history.push(user, {role:'assistant', content:answer.slice(0,3000)});
+      message('assistant', answer);
+      state.textContent = '';
+    } catch {
+      row.remove();
+      question.value ||= content;
+      state.textContent = 'Assistant indisponible. Tu peux réessayer.';
+    } finally {
+      send.disabled = get('new-chat').disabled = false;
+    }
+  };
+}
+
 const labels = {metro:'Métro', bus:'Bus', tram:'Tram', rail:'RER et trains', other:'Autres lignes'};
 const colors = {metro:'#6744bd', bus:'#237d5f', tram:'#a1415b', rail:'#2464a2', other:'#576779'};
 const modeOf = mode => Object.hasOwn(labels, mode) ? mode : 'other';

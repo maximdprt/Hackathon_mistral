@@ -271,6 +271,16 @@ def summarize(messages):
                  "N’ajoute aucune information absente des messages."},
                 {"role": "user", "content": json.dumps(messages[:20], ensure_ascii=False)},
             ]}
+    return mistral_completion(body["messages"], max_tokens=200)
+
+
+def mistral_completion(messages, *, json_mode=False, max_tokens=750):
+    key = setting("MISTRAL_API_KEY")
+    if not key:
+        raise ValueError("Clé Mistral absente")
+    body = {"model": "mistral-small-latest", "max_tokens": max_tokens, "temperature": 0.1, "messages": messages}
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
     request = Request("https://api.mistral.ai/v1/chat/completions",
                       data=json.dumps(body).encode(),
                       headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
@@ -280,6 +290,12 @@ def summarize(messages):
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
+        if self.path == "/api/paris/chat":
+            if self.headers.get("Origin") != f"http://{self.headers.get('Host')}":
+                self.send_error(403)
+                return
+            self.transit_chat()
+            return
         if self.path != "/api/summary":
             self.send_error(404)
             return
@@ -298,6 +314,40 @@ class Handler(BaseHTTPRequestHandler):
         else:
             answer = "Aucun message actif publié pour le T6."
         self.reply(json.dumps({"summary": answer}, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+    def transit_chat(self):
+        from transit_chat import answer
+
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 32_000:
+                raise ValueError()
+            history = json.loads(self.rfile.read(size))
+            if not isinstance(history, list) or not 1 <= len(history) <= 13 or len(history) % 2 == 0:
+                raise ValueError()
+            for index, msg in enumerate(history):
+                role = "assistant" if index % 2 else "user"
+                if (not isinstance(msg, dict) or set(msg) != {"role", "content"}
+                        or msg["role"] != role or not isinstance(msg["content"], str)
+                        or not 0 < len(msg["content"].strip()) <= 3000):
+                    raise ValueError()
+        except (ValueError, KeyError):
+            self.send_error(400, "Conversation invalide")
+            return
+
+        def line_alerts(line):
+            messages, available, updated = cached(("Info Trafic", line), 300, lambda: alerts(line))
+            return {"messages": [text[:850] for text in (messages or [])[:6]],
+                    "available": available, "updatedAt": updated}
+
+        try:
+            reply = answer(history, complete=mistral_completion, api=api, alerts=line_alerts,
+                           root=ROOT, now=datetime.now(PARIS))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"Chat transport: {type(error).__name__} {getattr(error, 'code', '')}", flush=True)
+            self.send_error(502, "Assistant momentanément indisponible")
+            return
+        self.reply(json.dumps({"answer": reply}, ensure_ascii=False).encode(), "application/json; charset=utf-8")
 
     def do_GET(self):
         path = self.path.partition("?")[0]
