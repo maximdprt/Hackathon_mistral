@@ -36,7 +36,7 @@ def setting(name, default=""):
 
 
 def stop_key(value):
-    match = re.search(r"(?:StopPoint:Q:|StopArea:SP:|^IDFM:)(\d+)", value)
+    match = re.search(r"(?:StopPoint:Q:|StopArea:SP:|^IDFM:(?:monomodalStopPlace:)?)(\d+)", value)
     return match.group(1) if match else value
 
 
@@ -309,6 +309,15 @@ class Handler(BaseHTTPRequestHandler):
             messages, available, updated = cached(("Info Trafic", line), 300, lambda: alerts(line))
             payload = {"alerts": messages or [], "available": available, "updatedAt": updated}
             self.reply(json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        elif path == "/api/paris/vehicles":
+            from import_clickhouse import ClickHouse
+            from paris_live import snapshot as paris_snapshot
+            payload, healthy, _ = cached("Paris véhicules", 60, lambda: paris_snapshot(ClickHouse()))
+            if not healthy:
+                self.send_error(503, "Véhicules Paris indisponibles")
+                return
+            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+            self.reply(body, "application/json; charset=utf-8", compress=True)
         elif path == "/api/paris":
             from import_clickhouse import ClickHouse, paris_departures
             payload, healthy, _ = cached("Paris ClickHouse", 30, lambda: paris_departures(ClickHouse()))
@@ -332,9 +341,17 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
-    def reply(self, body, content_type):
+    def reply(self, body, content_type, compress=False):
+        if compress and "gzip" in self.headers.get("Accept-Encoding", ""):
+            from gzip import compress as gzip_compress
+            body = gzip_compress(body, compresslevel=1)
+        else:
+            compress = False
         self.send_response(200)
         self.send_header("Content-Type", content_type)
+        if compress:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()

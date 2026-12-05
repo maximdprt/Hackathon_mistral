@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Paris · Prochains passages</title>
+<title>Paris · Transports en mouvement</title>
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.css">
 <script src="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.js"></script>
 <style>
@@ -11,13 +11,15 @@
 </style>
 </head>
 <body>
-<div id="map" aria-label="Carte des arrêts à Paris"></div>
+<div id="map" aria-label="Carte des transports à Paris"></div>
 <aside>
-<h1>Paris · Prochains passages</h1>
-<p><a href="/">Voir l’animation du T6</a></p>
+<h1>Paris · Transports en mouvement</h1>
+<p id="vehicles-status" role="status">Chargement des véhicules…</p>
+<p>Positions estimées à partir des passages PRIM.</p>
+<label><input id="show-stops" type="checkbox"> Afficher les arrêts</label>
 <p id="status" role="status">Chargement…</p>
 <div id="modes" aria-label="Modes de transport"></div>
-<p id="selection">Sélectionne un arrêt pour voir les prochains passages.</p>
+<p id="selection">Clique sur un véhicule pour voir son tracé et les alertes de sa ligne.</p>
 <ul id="departures"></ul>
 <section id="traffic" aria-live="polite"></section>
 </aside>
@@ -29,7 +31,98 @@ const enabled = new Set(Object.keys(labels));
 const empty = {type:'FeatureCollection',features:[]};
 const map = new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/bright',center:[2.35,48.8565],zoom:12,pitch:40});
 map.addControl(new maplibregl.NavigationControl(), 'top-right');
-let stops = new Map(), selected;
+let stops = new Map(), selected, selectedVehicle, live;
+let generation = 0;
+const shown = new Map();
+const vehicleStatus = document.querySelector('#vehicles-status');
+const bounds = [2.22, 48.80, 2.48, 48.92];
+const point = (coordinates, properties) => ({type:'Feature',geometry:{type:'Point',coordinates},properties});
+const collection = features => ({type:'FeatureCollection',features});
+
+function buildShape(points) {
+  const distances = [0];
+  for (let i = 1; i < points.length; i++) {
+    distances.push(distances[i - 1] + Math.hypot((points[i][0] - points[i - 1][0]) * .66,
+      points[i][1] - points[i - 1][1]));
+  }
+  return {points, distances};
+}
+
+function vehiclePosition(vehicle, shape, now) {
+  const calls = vehicle.calls;
+  if (now < calls[0].arrival || now > calls.at(-1).departure) return;
+  const next = calls.findIndex(call => now <= call.departure);
+  const target = calls[next];
+  const previous = calls[next - 1];
+  let distance = shape.distances[target.point];
+  if (previous && now < target.arrival) {
+    const start = shape.distances[previous.point];
+    const fraction = Math.max(0, Math.min(1, (now - previous.departure) /
+      Math.max(1, target.arrival - previous.departure)));
+    distance = start + (distance - start) * fraction;
+  }
+  const last = shown.get(vehicle.id);
+  if (last?.shape === vehicle.shape) distance = Math.max(last.distance, distance);
+  shown.set(vehicle.id, {shape: vehicle.shape, distance});
+  let lo = 1, hi = shape.points.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (shape.distances[mid] < distance) lo = mid + 1;
+    else hi = mid;
+  }
+  const [a, b] = [shape.points[lo - 1], shape.points[lo]];
+  const span = shape.distances[lo] - shape.distances[lo - 1];
+  const f = span ? (distance - shape.distances[lo - 1]) / span : 0;
+  return {coordinates:[a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], next:target.name};
+}
+
+function animateVehicles() {
+  const visible = [];
+  if (live) {
+    const now = live.now + (performance.now() - live.received) / 1000;
+    for (const vehicle of live.vehicles) {
+      const mode = modeOf(vehicle.mode);
+      if (!enabled.has(mode)) continue;
+      const shape = live.shapes[vehicle.shape];
+      if (!shape) continue;
+      const position = vehiclePosition(vehicle, shape, now);
+      if (!position) continue;
+      const [x,y] = position.coordinates;
+      if (x < bounds[0] || x > bounds[2] || y < bounds[1] || y > bounds[3]) continue;
+      if (vehicle.id === selectedVehicle) caption.textContent = labels[mode] + ' ' + vehicle.line + ' · '
+        + vehicle.destination + ' · prochain arrêt : ' + position.next;
+      visible.push(point(position.coordinates, {id:vehicle.id,color:colors[mode]}));
+    }
+    const age = Math.max(0, Math.floor((now - live.updatedAt) / 60));
+    vehicleStatus.textContent = live.updatedAt
+      ? (age > 7 ? 'Prévisions trop anciennes · suivi suspendu' : visible.length + ' véhicules animés · PRIM il y a ' + age + ' min')
+      : 'En attente d’une capture PRIM.';
+    if (!live.updatedAt || age > 7) visible.length = 0;
+  }
+  map.getSource('vehicles').setData(collection(visible));
+  setTimeout(animateVehicles, 250);
+}
+
+async function refreshVehicles() {
+  const request = ++generation;
+  try {
+    const response = await fetch('/api/paris/vehicles');
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (request !== generation) return;
+    live = {...data, received:performance.now(),
+      shapes:Object.fromEntries(Object.entries(data.shapes).map(([id,path]) => [id,buildShape(path)]))};
+    const active = new Set(live.vehicles.map(vehicle => vehicle.id));
+    for (const id of shown.keys()) if (!active.has(id)) shown.delete(id);
+    if (!active.has(selectedVehicle) && selectedVehicle) {
+      selectedVehicle = undefined;
+      caption.textContent = 'Ce véhicule n’est plus dans la dernière capture.';
+      map.getSource('selected-line').setData(empty);
+    }
+  } catch {
+    if (request === generation && !live) vehicleStatus.textContent = 'Suivi des véhicules momentanément indisponible.';
+  }
+}
 const status = document.querySelector('#status');
 const list = document.querySelector('#departures');
 const caption = document.querySelector('#selection');
@@ -66,9 +159,10 @@ async function showAlerts(row) {
 function render() {
   const features = [];
   if (map.getSource('departures')) {
+    const showStops = document.querySelector('#show-stops').checked;
     for (const [id, stop] of stops) {
       const row = stop.calls.find(call => enabled.has(modeOf(call.mode)));
-      if (row) features.push({type:'Feature',geometry:{type:'Point',coordinates:[row.lon,row.lat]},
+      if (row && showStops) features.push({type:'Feature',geometry:{type:'Point',coordinates:[row.lon,row.lat]},
         properties:{id,color:colors[modeOf(row.mode)]}});
     }
     map.getSource('departures').setData({type:'FeatureCollection',features});
@@ -129,19 +223,49 @@ async function refresh() {
   }
 }
 
+document.querySelector('#show-stops').onchange = render;
 map.on('load', () => {
+  if (!map.getStyle().layers.some(layer => layer.type === 'fill-extrusion')) {
+    const building = map.getStyle().layers.find(layer => layer['source-layer'] === 'building');
+    if (building) map.addLayer({id:'volumes',type:'fill-extrusion',source:building.source,'source-layer':'building',minzoom:13,
+      paint:{'fill-extrusion-color':'#cecac4','fill-extrusion-height':['coalesce',['get','render_height'],6],
+        'fill-extrusion-base':['coalesce',['get','render_min_height'],0],'fill-extrusion-opacity':0.65}});
+  }
+  map.addSource('selected-line',{type:'geojson',data:empty});
+  map.addLayer({id:'selected-line',type:'line',source:'selected-line',paint:{'line-color':['get','color'],'line-width':4}});
   map.addSource('departures',{type:'geojson',data:empty});
   map.addLayer({id:'departures',type:'circle',source:'departures',paint:{
     'circle-radius':['interpolate',['linear'],['zoom'],10,2,15,7],
     'circle-color':['get','color'],'circle-stroke-width':1,'circle-stroke-color':'white'}});
+  map.addSource('vehicles',{type:'geojson',data:empty});
+  map.addLayer({id:'vehicles',type:'circle',source:'vehicles',paint:{
+    'circle-radius':['interpolate',['linear'],['zoom'],10,3,16,8],
+    'circle-color':['get','color'],'circle-stroke-width':1.4,'circle-stroke-color':'white'}});
+  map.on('click','vehicles',event => {
+    const id = event.features[0].properties.id;
+    const vehicle = live?.vehicles.find(item => item.id === id);
+    if (!vehicle) return;
+    selectedVehicle = id;
+    selected = undefined;
+    list.replaceChildren();
+    map.getSource('selected-line').setData(collection([{type:'Feature',geometry:{type:'LineString',
+      coordinates:live.shapes[vehicle.shape].points},properties:{color:colors[modeOf(vehicle.mode)]}}]));
+    showAlerts(vehicle);
+  });
   map.on('click','departures',event => {
+    if (map.queryRenderedFeatures(event.point,{layers:['vehicles']}).length) return;
+    selectedVehicle = undefined;
+    map.getSource('selected-line').setData(empty);
     selected = event.features[0].properties.id;
     alertRequest++;
     traffic.replaceChildren();
     render();
   });
   refresh();
+  refreshVehicles();
+  animateVehicles();
   setInterval(refresh,30000);
+  setInterval(refreshVehicles,60000);
 });
 </script>
 </body>
