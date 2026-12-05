@@ -1,0 +1,650 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27%20viewBox=%270%200%2064%2064%27%3E%3Crect%20width=%2764%27%20height=%2764%27%20rx=%2718%27%20fill=%27%23ae4216%27/%3E%3Cpath%20d=%27M15%2044h10c9%200%2012-24%2021-24h3M15%2020h10c9%200%2012%2024%2021%2024h3%27%20fill=%27none%27%20stroke=%27%23ffe0bf%27%20stroke-width=%274%27%20stroke-linecap=%27round%27/%3E%3Cg%20fill=%27%23fffaf4%27%20stroke=%27%23ae4216%27%20stroke-width=%271.5%27%3E%3Ccircle%20cx=%2715%27%20cy=%2720%27%20r=%274%27/%3E%3Ccircle%20cx=%2715%27%20cy=%2744%27%20r=%274%27/%3E%3Ccircle%20cx=%2749%27%20cy=%2720%27%20r=%274%27/%3E%3Ccircle%20cx=%2749%27%20cy=%2744%27%20r=%274%27/%3E%3C/g%3E%3C/svg%3E">
+<title>Paris · Transports en mouvement</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#392015;background:#fff8f1;font:14px Inter,"Helvetica Neue",sans-serif}#map{position:fixed;inset:0 0 0 320px}aside{position:fixed;inset:0 auto 0 0;width:320px;background:#fffaf4;border-right:1px solid #e6cdb9;overflow:auto;z-index:2}header{background:#56260f;color:white;padding:28px 22px 23px}header small{font:600 11px monospace;letter-spacing:.14em;color:#ffb37d}h1{font-size:38px;letter-spacing:-.065em;margin:10px 0 3px}header p{margin:0;color:#fbe1cc}section.panel,details{padding:18px 22px;border-bottom:1px solid #eedacb}h2,summary{font-size:15px;margin:0 0 10px;letter-spacing:-.025em}summary{cursor:pointer;font-weight:650}p{line-height:1.45;margin:7px 0}#modes{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}#modes label{padding:6px 9px;border:1px solid #e5cdbb;border-radius:20px;cursor:pointer;background:white}#modes input{accent-color:#ae4216}.mode-dot{display:none}input[type=search]{width:100%;padding:10px;border:1px solid #e5cdbb;border-radius:7px;background:white}#routes{display:flex;gap:5px;flex-wrap:wrap;max-height:150px;overflow:auto;padding:8px 0}button{cursor:pointer}#routes button{border:1px solid #e7d2c2;border-left:5px solid var(--ink);background:white;color:#542a17;border-radius:4px;padding:4px 7px;font-weight:650}#routes button[aria-pressed=true],#follow{background:#ae4216;color:white}#follow{padding:8px;border:0;border-radius:5px}#vehicles-status{font-weight:680}#status,.note{font-size:12px;color:#765341}ul{padding-left:18px}#count{font:600 12px monospace;color:#8c4522}#overview{position:absolute;bottom:30px;right:12px;background:#fff;border:1px solid #dcab8d;border-radius:22px;padding:9px 14px;box-shadow:0 2px 8px #18352722}#mobile{display:none}@media(max-width:700px){#map{inset:0}aside{inset:auto 0 0;width:auto;max-height:48dvh;border-radius:16px 16px 0 0;box-shadow:0 -4px 20px #132f241a}header{padding:12px 18px}h1{font-size:25px;margin:2px 0}header p{display:none}#mobile{display:block;float:right;background:transparent;color:white;border:1px solid #c58360;padding:6px;border-radius:5px}aside.collapsed>:not(header){display:none}section.panel,details{padding:10px 18px}#overview{top:12px;bottom:auto;left:12px;right:auto}}
+#views{position:fixed;z-index:5;left:16px;top:14px;display:flex;gap:4px;padding:4px;background:#fff0e2;border-radius:12px}
+#views button,.prompts button,#new-chat{font:inherit;border:0;border-radius:8px;padding:8px 13px;background:transparent;color:#793616}
+#views button[aria-selected=true]{background:#ae4216;color:white}
+aside{padding-top:60px;background:linear-gradient(#56260f 60px,#fffaf4 60px)}
+#assistant{position:fixed;inset:0;background:#fffaf4;z-index:4;display:grid;grid-template-rows:72px minmax(0,1fr) auto}
+#assistant[hidden]{display:none}
+.chat-top{background:#fffcf8;color:#321b11;border-bottom:1px solid #f0dfd0;padding:12px 26px 12px 210px;display:flex;justify-content:space-between;align-items:center}
+#new-chat{border:1px solid #e8cdbb;background:#fff;white-space:nowrap}
+#chat-scroll{overflow:auto;display:flex;flex-direction:column;padding:28px 24px}
+#welcome,#messages,#composer{max-width:760px;width:100%;margin-inline:auto}
+#welcome{margin-block:auto;text-align:center;padding:30px 0}
+.welcome-icon{display:inline-grid;place-items:center;width:54px;height:54px;background:#ffe5cf;color:#a93e13;border-radius:18px;font-size:28px;margin-bottom:20px}
+#welcome h2{color:#2e190f;font-size:clamp(34px,6vw,58px);letter-spacing:-.065em;line-height:1.04;margin-bottom:15px}
+#welcome p{color:#765341;font-size:16px}
+.prompts{display:flex;justify-content:center;flex-wrap:wrap;gap:8px;margin-top:30px}
+.prompts button{padding:10px 14px;border:1px solid #efd6c3;background:#fffdf9}
+.prompts button:hover,#new-chat:hover{background:#ffead9}
+#messages{display:flex;flex-direction:column;gap:24px;padding-bottom:15px}
+#welcome:not([hidden]) + #messages{display:none}
+.message{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;margin:0;color:#321e15;font-size:15px}
+.message.user{align-self:flex-end;background:#ffe9d7;padding:12px 17px;border-radius:18px 18px 4px 18px;max-width:85%}
+#composer{padding:0 16px 21px}
+.chat-input{display:flex;align-items:center;gap:12px;padding:12px;background:white;border:1px solid #e6c6b0;border-radius:22px;box-shadow:0 12px 32px #79361612}
+.chat-input:focus-within{border-color:#ce632d}
+#question{flex:1;min-width:0;resize:vertical;max-height:180px;border:0;outline:none;font:inherit;padding:8px;background:transparent}
+#send{border:0;border-radius:14px;padding:12px 15px;background:#ae4216;color:#fff}
+#send:disabled{opacity:.55}
+#chat-status{text-align:center}
+@media(max-width:700px){#views{inset:auto 0 0;justify-content:center;border-radius:0;padding:6px 6px max(6px,env(safe-area-inset-bottom))}#views button{flex:1}aside{bottom:49px;padding-top:0;background:#fffaf4}#assistant{inset:0 0 calc(46px + env(safe-area-inset-bottom));grid-template-rows:54px minmax(0,1fr) auto}.chat-top{padding:8px 14px;gap:6px}#chat-scroll{padding:16px}#composer{padding-bottom:10px}}
+.brand-mark{display:inline-block;width:42px;height:42px;flex:none;vertical-align:middle;background:center/contain no-repeat url("data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27%20viewBox=%270%200%2064%2064%27%3E%3Crect%20width=%2764%27%20height=%2764%27%20rx=%2718%27%20fill=%27%23ae4216%27/%3E%3Cpath%20d=%27M15%2044h10c9%200%2012-24%2021-24h3M15%2020h10c9%200%2012%2024%2021%2024h3%27%20fill=%27none%27%20stroke=%27%23ffe0bf%27%20stroke-width=%274%27%20stroke-linecap=%27round%27/%3E%3Cg%20fill=%27%23fffaf4%27%20stroke=%27%23ae4216%27%20stroke-width=%271.5%27%3E%3Ccircle%20cx=%2715%27%20cy=%2720%27%20r=%274%27/%3E%3Ccircle%20cx=%2715%27%20cy=%2744%27%20r=%274%27/%3E%3Ccircle%20cx=%2749%27%20cy=%2720%27%20r=%274%27/%3E%3Ccircle%20cx=%2749%27%20cy=%2744%27%20r=%274%27/%3E%3C/g%3E%3C/svg%3E")}
+header .brand-mark{margin-right:9px}
+.welcome-icon.brand-mark{width:64px;height:64px;background-color:transparent}
+</style>
+</head>
+<body>
+<div id="map" aria-label="Carte des transports à Paris"></div>
+<button id="overview">Vue d’ensemble ↗</button>
+<aside>
+<header><button id="mobile" aria-expanded="true">Replier</button><span class="brand-mark" aria-hidden="true"></span><small>ATLAS DES TRANSPORTS</small><h1>Paris en lignes</h1><p>Paris et proche couronne</p></header>
+<section class="panel"><h2>Réseau <span id="count"></span></h2>
+<div id="modes" aria-label="Modes de transport"></div>
+<input id="search" type="search" aria-label="Rechercher une ligne" placeholder="Rechercher une ligne…">
+<div id="routes" aria-label="Lignes du réseau"></div>
+<label><input id="show-stops" type="checkbox"> Afficher les arrêts</label></section>
+<section class="panel"><h2>Circulation</h2><p id="vehicles-status" role="status">Chargement des véhicules…</p>
+<p class="note">Positions estimées à partir des passages PRIM.</p><p id="status" role="status"></p></section>
+<section class="panel"><h2>Suivi</h2><p id="selection">Sélectionne une ligne ou un véhicule sur la carte.</p>
+<button type="button" id="follow" aria-pressed="false" hidden>Suivre ce véhicule</button>
+<ul id="departures"></ul><section id="traffic" aria-live="polite"></section></section>
+</aside>
+<nav id="views" role="tablist" aria-label="Vues de Paris en lignes">
+  <button id="map-tab" type="button" role="tab" aria-selected="true">Carte</button>
+  <button id="chat-tab" type="button" role="tab" aria-selected="false" aria-controls="assistant">Assistant</button>
+</nav>
+<section id="assistant" role="tabpanel" aria-labelledby="chat-tab" hidden>
+  <header class="chat-top"><strong>Assistant transport · Mistral</strong><button id="new-chat" type="button">＋ Nouvelle discussion</button></header>
+  <div id="chat-scroll">
+    <div id="welcome">
+      <span class="welcome-icon brand-mark" aria-hidden="true"></span>
+      <h2>Où veux-tu aller ?</h2>
+      <p>Itinéraires, durées et perturbations en Île-de-France.</p>
+      <div class="prompts">
+        <button type="button">De Gare de Lyon à République maintenant</button>
+        <button type="button">Y a-t-il des perturbations sur le T6 ?</button>
+        <button type="button">Combien de temps de La Défense à Châtelet ?</button>
+      </div>
+    </div>
+    <div id="messages" role="log" aria-live="polite"></div>
+  </div>
+  <form id="composer">
+    <div class="chat-input"><textarea id="question" rows="2" maxlength="1600" required aria-label="Ta question" placeholder="Pose une question sur ton trajet…"></textarea><button id="send">Envoyer</button></div>
+    <p id="chat-status" class="note" role="status"></p>
+  </form>
+</section>
+<script>
+{
+  const get = id => document.getElementById(id);
+  const tabs = [get('map-tab'), get('chat-tab')];
+  const question = get('question');
+  const log = get('messages');
+  const state = get('chat-status');
+  const send = get('send');
+  const history = [];
+  function select(index, focus = false) {
+    tabs.forEach((tab, i) => {
+      tab.setAttribute('aria-selected', String(i === index));
+      tab.tabIndex = i === index ? 0 : -1;
+    });
+    get('assistant').hidden = index === 0;
+    for (const element of [get('map'), get('overview'), document.querySelector('aside')]) element.inert = index === 1;
+    if (focus) tabs[index].focus();
+  }
+  tabs.forEach((tab, i) => {
+    tab.onclick = () => select(i);
+    tab.onkeydown = event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      select(event.key === 'Home' ? 0 : event.key === 'End' ? 1 : 1-i, true);
+    };
+  });
+  select(0);
+  function message(role, content) {
+    const row = document.createElement('p');
+    row.className = 'message ' + role;
+    for (const [index, part] of content.split('**').entries()) {
+      if (role === 'assistant' && index % 2) {
+        const strong = document.createElement('strong');
+        strong.textContent = part;
+        row.append(strong);
+      } else {
+        row.append(role === 'user' && index ? '**' + part : part);
+      }
+    }
+    log.append(row);
+    row.scrollIntoView({block:'end'});
+    return row;
+  }
+  get('new-chat').onclick = () => {
+    history.length = 0;
+    log.replaceChildren();
+    get('welcome').hidden = false;
+    question.value = state.textContent = '';
+    question.focus();
+  };
+  document.querySelectorAll('.prompts button').forEach(button => {
+    button.onclick = () => { question.value = button.textContent; question.focus(); };
+  });
+  question.onkeydown = event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      get('composer').requestSubmit();
+    }
+  };
+  get('composer').onsubmit = async event => {
+    event.preventDefault();
+    const content = question.value.trim();
+    if (!content || send.disabled) return;
+    const user = {role:'user', content};
+    get('welcome').hidden = true;
+    const row = message(user.role, content);
+    question.value = '';
+    send.disabled = get('new-chat').disabled = true;
+    state.textContent = 'Recherche en cours…';
+    try {
+      const response = await fetch('/api/paris/chat', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify([...history.slice(-6), user])
+      });
+      if (!response.ok) throw new Error();
+      const {answer} = await response.json();
+      history.push(user, {role:'assistant', content:answer.slice(0,3000)});
+      message('assistant', answer);
+      state.textContent = '';
+    } catch {
+      row.remove();
+      question.value ||= content;
+      state.textContent = 'Assistant indisponible. Tu peux réessayer.';
+    } finally {
+      send.disabled = get('new-chat').disabled = false;
+    }
+  };
+}
+
+const labels = {metro:'Métro', bus:'Bus', tram:'Tram', rail:'RER et trains', other:'Autres lignes'};
+const colors = {metro:'#6744bd', bus:'#237d5f', tram:'#a1415b', rail:'#2464a2', other:'#576779'};
+const modeOf = mode => Object.hasOwn(labels, mode) ? mode : 'other';
+const modeAbbrev = {metro:'M', bus:'B', tram:'T', rail:'R', other:'•'};
+const enabled = new Set(Object.keys(labels));
+const empty = {type:'FeatureCollection',features:[]};
+const map = new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/bright',center:[2.35,48.8565],zoom:11.5,pitch:12});
+map.addControl(new maplibregl.NavigationControl(), 'top-right');
+let stops = new Map(), selected, selectedVehicle, live;
+let generation = 0;
+const shown = new Map();
+const vehicleStatus = document.querySelector('#vehicles-status');
+const followButton = document.querySelector('#follow');
+let following = false;
+function setFollow(value) {
+  following = value;
+  followButton.setAttribute('aria-pressed', String(value));
+  followButton.textContent = value ? 'Arrêter le suivi' : 'Suivre ce véhicule';
+  if (!selectedVehicle) followButton.hidden = true;
+}
+followButton.onclick = () => setFollow(!following);
+map.on('dragstart', () => setFollow(false));
+const bounds = [2.22, 48.80, 2.48, 48.92];
+const modelZoom = 16.25;
+const tramCars = [
+  {offset:12.9,length:7.6}, {offset:6.5,length:4.7}, {offset:0,length:7.8},
+  {offset:-6.5,length:4.7}, {offset:-12.9,length:7.6}
+];
+const point = (coordinates, properties) => ({type:'Feature',geometry:{type:'Point',coordinates},properties});
+const collection = features => ({type:'FeatureCollection',features});
+
+let network = [], focusLine;
+const palette = new Map();
+const lineColor = row => palette.get(row.line_id) || colors[modeOf(row.mode)];
+function drawNetwork(){
+  const available = network.filter(f => enabled.has(f.properties.mode));
+  const search = document.querySelector('#search').value.trim().toLowerCase();
+  const buttons = document.querySelector('#routes');
+  buttons.replaceChildren();
+  document.querySelector('#count').textContent = available.length + ' lignes';
+  for(const {properties:p} of available){
+    if(!(labels[p.mode]+' '+p.line).toLowerCase().includes(search)) continue;
+    const btn=document.createElement('button');
+    btn.textContent=modeAbbrev[p.mode]+' '+p.line;
+    btn.style.setProperty('--ink',p.color);
+    btn.setAttribute('aria-pressed',String(focusLine===p.id));
+    btn.onclick=()=>chooseLine(focusLine===p.id ? null : p);
+    buttons.append(btn);
+  }
+  if(map.getSource('network')){
+    map.getSource('network').setData(collection(available));
+    map.setPaintProperty('network','line-opacity',focusLine?
+      ['case',['==',['get','id'],focusLine],1,.09]:
+      ['case',['==',['get','mode'],'bus'],.48,.93]);
+  }
+}
+function chooseLine(p){
+  focusLine=p?.id;
+  selected=selectedVehicle=undefined;
+  setFollow(false);
+  list.replaceChildren(); traffic.replaceChildren(); alertRequest++;
+  map.getSource('selected-line')?.setData(empty);
+  caption.textContent=p ? labels[p.mode]+' '+p.line : 'Sélectionne une ligne ou un véhicule sur la carte.';
+  if(p) showAlerts({line:p.line,line_id:p.id});
+  drawNetwork();
+}
+document.querySelector('#overview').onclick=()=>{
+  enabled.clear(); Object.keys(labels).forEach(m=>enabled.add(m));
+  document.querySelectorAll('#modes input').forEach(e=>e.checked=true);
+  document.querySelector('#search').value='';
+  chooseLine(null); render();
+  map.fitBounds([[bounds[0],bounds[1]],[bounds[2],bounds[3]]],{padding:26,pitch:0,bearing:0});
+};
+document.querySelector('#mobile').onclick=e=>{
+  const closed=document.querySelector('aside').classList.toggle('collapsed');
+  e.target.textContent=closed?'Déplier':'Replier'; e.target.setAttribute('aria-expanded',String(!closed));
+};
+document.querySelector('#search').oninput=drawNetwork;
+
+function buildShape(points) {
+  const distances = [0];
+  for (let i = 1; i < points.length; i++) {
+    distances.push(distances[i - 1] + Math.hypot((points[i][0] - points[i - 1][0]) * .66,
+      points[i][1] - points[i - 1][1]));
+  }
+  return {points, distances};
+}
+
+function vehiclePosition(vehicle, shape, now) {
+  const calls = vehicle.calls;
+  if (now < calls[0].arrival || now > calls.at(-1).departure) return;
+  const next = calls.findIndex(call => now <= call.departure);
+  const target = calls[next];
+  const previous = calls[next - 1];
+  let distance = shape.distances[target.point];
+  if (previous && now < target.arrival) {
+    const start = shape.distances[previous.point];
+    const fraction = Math.max(0, Math.min(1, (now - previous.departure) /
+      Math.max(1, target.arrival - previous.departure)));
+    distance = start + (distance - start) * fraction;
+  }
+  const last = shown.get(vehicle.id);
+  if (last?.shape === vehicle.shape) distance = Math.max(last.distance, distance);
+  shown.set(vehicle.id, {shape: vehicle.shape, distance});
+  return {coordinates:coordinatesAt(shape, distance), distance, next:target.name};
+}
+
+function coordinatesAt(shape, distance) {
+  let lo = 1, hi = shape.points.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (shape.distances[mid] < distance) lo = mid + 1;
+    else hi = mid;
+  }
+  const [a, b] = [shape.points[lo - 1], shape.points[lo]];
+  const span = shape.distances[lo] - shape.distances[lo - 1];
+  const f = span ? (distance - shape.distances[lo - 1]) / span : 0;
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+}
+
+const consists = {
+  tram: tramCars,
+  bus: [{offset:0,length:12}],
+  metro: [32,16,0,-16,-32].map(offset=>({offset,length:15.4})),
+  rail: [46,23,0,-23,-46].map(offset=>({offset,length:22.3}))
+};
+function vehicleBody(features, vehicle, shape, distance) {
+  const cars = consists[vehicle.mode];
+  const stripe = lineColor(vehicle);
+  const meter = 1 / 111195;
+  for (const [index, car] of cars.entries()) {
+    const center = distance + car.offset * meter;
+    const back = coordinatesAt(shape, center - 2 * meter);
+    const front = coordinatesAt(shape, center + 2 * meter);
+    const lon = (front[0] + back[0]) / 2;
+    const lat = (front[1] + back[1]) / 2;
+    const longitudeScale = Math.cos(lat * Math.PI / 180);
+    const east = (front[0] - back[0]) * longitudeScale;
+    const north = front[1] - back[1];
+    const magnitude = Math.hypot(east, north);
+    if (!magnitude) continue;
+    const ex = east / magnitude, ny = north / magnitude;
+
+    function panel(length, width, end, side, base, height, color, bevel) {
+      const l = length / 2, w = width / 2;
+      const corners = [[-l + bevel,-w],[l - bevel,-w],[l,-w + bevel],[l,w - bevel],
+        [l - bevel,w],[-l + bevel,w],[-l,w - bevel],[-l,-w + bevel]];
+      const ring = corners.map(([along, across]) => [
+        lon + meter * ((along + end) * ex - (across + side) * ny) / longitudeScale,
+        lat + meter * ((along + end) * ny + (across + side) * ex)
+      ]);
+      ring.push(ring[0]);
+      features.push({type:'Feature', geometry:{type:'Polygon',coordinates:[ring]},
+        properties:{id:vehicle.id,base,height,color}});
+    }
+
+    if(vehicle.mode !== 'tram'){
+      const bus = vehicle.mode === 'bus';
+      const width = bus ? 2.5 : vehicle.mode === 'rail' ? 2.95 : 2.48;
+      const roof = bus ? 3.05 : 3.65;
+      panel(car.length,width,0,0,.4,roof,'#e3eaeb',.35);
+      panel(car.length+.02,width+.03,0,0,.65,1.22,stripe,.35);
+      for(const side of [-1,1]){
+        for(let i=0;i<5;i++){
+          panel(car.length*.15,.06,(i-2)*car.length*.185,side*width/2,1.48,roof-.32,'#223b4a',.02);
+        }
+        if(bus) for(const axle of [-3.6,3.55]){
+          panel(1.02,.16,axle,side*width/2,.05,.97,'#20272b',.07);
+        }
+      }
+      if(index===0 || index===cars.length-1){
+        const nose=index===0?1:-1;
+        panel(.08,width-.63,nose*car.length/2,0,1.42,roof-.25,'#173443',.03);
+        for(const side of [-1,1]) panel(.09,.34,nose*car.length/2,side*.77,1.02,1.19,'#fff7c8',.03);
+      }
+      panel(bus?3.5:car.length*.61,width*.63,0,0,roof,roof+.24,'#96a5ab',.22);
+      continue;
+    }
+    panel(car.length, 2.48, 0, 0, 0.18, 0.72, stripe, 0.47);
+    panel(car.length, 2.48, 0, 0, 0.72, 3.32, '#f4eaf0', 0.47);
+    for (const side of [-1.25, 1.25]) {
+      for (let i = -1; i <= 1; i++) {
+        panel(car.length / 4.0, 0.065, i * car.length / 3.5, side, 1.55, 2.78, '#273d57', 0.02);
+      }
+    }
+    if (index === 0 || index === cars.length - 1) {
+      panel(.09, 1.48, (index === 0 ? 1 : -1) * (car.length / 2 + .015), 0, 1.58, 2.82, '#273d57', .02);
+    }
+    panel(car.length * .91, 2.14, 0, 0, 3.32, 3.55, '#b8afbf', .39);
+    if (index === 2) {
+      panel(2.24, 1.1, 0, 0, 3.55, 3.82, '#514759', .13);
+    }
+  }
+}
+
+function vehicleSprite(mode, color) {
+  const key = mode + '-' + color;
+  if(map.hasImage(key)) return key;
+  const canvas = document.createElement('canvas');
+  canvas.width=32; canvas.height=64;
+  const ctx=canvas.getContext('2d');
+  function box(x,y,w,h,r,fill){
+    ctx.fillStyle=fill; ctx.beginPath(); ctx.roundRect(x,y,w,h,r); ctx.fill();
+  }
+  const bus=mode==='bus';
+  const sections=bus?1:mode==='tram'?3:2;
+  const length=bus?44:60, top=(64-length)/2, h=(length-(sections-1)*3)/sections;
+  if(bus) for(const y of [19,44]) box(3,y,26,6,2,'#192e37');
+  else box(13,top+3,6,length-6,1,'#243942');
+  for(let i=0;i<sections;i++){
+    const y=top+i*(h+3);
+    box(5,y,22,h,5,'#fff'); box(7,y+1.5,18,h-3,4,'#213d49');
+    box(9,y+3,14,h-6,3,color); box(9,y+4,14,5,2,'#183844');
+    box(12,y+h*.43,8,h*.28,2,'#d7e3e3');
+  }
+  map.addImage(key,ctx.getImageData(0,0,32,64),{pixelRatio:2});
+  return key;
+}
+
+function animateVehicles() {
+  const visible = [];
+  const trams = [];
+  const zoom = map.getZoom();
+  const viewport = map.getBounds();
+  if (live) {
+    const now = live.now + (performance.now() - live.received) / 1000;
+    for (const vehicle of live.vehicles) {
+      const mode = modeOf(vehicle.mode);
+      if (!enabled.has(mode) || (focusLine && focusLine !== vehicle.line_id)) continue;
+      const shape = live.shapes[vehicle.shape];
+      if (!shape) continue;
+      const position = vehiclePosition(vehicle, shape, now);
+      if (!position) continue;
+      const [x,y] = position.coordinates;
+      if (x < bounds[0] || x > bounds[2] || y < bounds[1] || y > bounds[3]) continue;
+      const isSelected = vehicle.id === selectedVehicle;
+      if (isSelected) {
+        caption.textContent = labels[mode] + ' ' + vehicle.line + ' · '
+          + vehicle.destination + ' · prochain arrêt : ' + position.next;
+        if (following) {
+          map.easeTo({center:position.coordinates,
+            zoom:Math.max(consists[mode] ? 18 : 15, zoom),
+            pitch:consists[mode] ? Math.max(map.getPitch(), 52) : map.getPitch(),duration:230});
+        }
+      }
+      const ahead = coordinatesAt(shape, position.distance + .000025);
+      const behind = coordinatesAt(shape, position.distance - .000025);
+      const bearing = Math.atan2((ahead[0]-behind[0])*Math.cos(y*Math.PI/180),ahead[1]-behind[1])*180/Math.PI;
+      visible.push(point(position.coordinates, {id:vehicle.id,color:lineColor(vehicle),mode,bearing, sprite:consists[mode]?vehicleSprite(mode,lineColor(vehicle)):"",
+        label:modeAbbrev[mode] + ' ' + vehicle.line, selected:isSelected}));
+      if (consists[mode] && zoom >= modelZoom && viewport.contains(position.coordinates)) {
+        vehicleBody(trams, vehicle, shape, position.distance);
+      }
+    }
+    const age = Math.max(0, Math.floor((now - live.updatedAt) / 60));
+    vehicleStatus.textContent = live.updatedAt
+      ? (age > 7 ? 'Prévisions trop anciennes · suivi suspendu' : visible.length + ' véhicules animés · PRIM il y a ' + age + ' min')
+      : 'En attente d’une capture PRIM.';
+    if (!live.updatedAt || age > 7) {
+      visible.length = 0;
+      trams.length = 0;
+    }
+  }
+  map.getSource('vehicles').setData(collection(visible));
+  map.getSource('vehicle-bodies').setData(collection(trams));
+  setTimeout(animateVehicles, 250);
+}
+
+async function refreshVehicles() {
+  const request = ++generation;
+  try {
+    const response = await fetch('/api/paris/vehicles');
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (request !== generation) return;
+    const sentAt = Date.parse(response.headers.get('Date')) / 1000;
+    live = {...data, now:Number.isFinite(sentAt) ? Math.max(data.now, sentAt) : data.now,
+      received:performance.now(),
+      shapes:Object.fromEntries(Object.entries(data.shapes).map(([id,path]) => [id,buildShape(path)]))};
+    const active = new Set(live.vehicles.map(vehicle => vehicle.id));
+    for (const id of shown.keys()) if (!active.has(id)) shown.delete(id);
+    if (!active.has(selectedVehicle) && selectedVehicle) {
+      selectedVehicle = undefined;
+      setFollow(false);
+      caption.textContent = 'Ce véhicule n’est plus dans la dernière capture.';
+      map.getSource('selected-line').setData(empty);
+    }
+  } catch {
+    if (request === generation && !live) vehicleStatus.textContent = 'Suivi des véhicules momentanément indisponible.';
+  }
+}
+const status = document.querySelector('#status');
+const list = document.querySelector('#departures');
+const caption = document.querySelector('#selection');
+const traffic = document.querySelector('#traffic');
+let alertRequest = 0;
+
+async function showAlerts(row) {
+  const requestId = ++alertRequest;
+  traffic.textContent = 'Chargement des alertes · ' + row.line;
+  try {
+    const response = await fetch('/api/alerts/' + encodeURIComponent(row.line_id));
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (requestId !== alertRequest) return;
+    const heading = document.createElement('h2');
+    heading.textContent = 'Info trafic · ' + row.line;
+    traffic.replaceChildren(heading);
+    const messages = data.alerts.length ? data.alerts : [
+      data.available ? 'Aucune alerte active publiée.' : 'Flux Info Trafic indisponible.'
+    ];
+    if (!data.available && data.alerts.length) messages.unshift('Derniers messages reçus.');
+    const items = document.createElement('ul');
+    for (const message of messages) {
+      const item = document.createElement('li');
+      item.textContent = message;
+      items.append(item);
+    }
+    traffic.append(items);
+  } catch {
+    if (requestId === alertRequest) traffic.textContent = 'Info Trafic indisponible pour cette ligne.';
+  }
+}
+
+function render() {
+  const features = [];
+  if (map.getSource('departures')) {
+    const showStops = document.querySelector('#show-stops').checked;
+    for (const [id, stop] of stops) {
+      const row = stop.calls.find(call => enabled.has(modeOf(call.mode)));
+      if (row && showStops) features.push({type:'Feature',geometry:{type:'Point',coordinates:[row.lon,row.lat]},
+        properties:{id,color:lineColor(row)}});
+    }
+    map.getSource('departures').setData({type:'FeatureCollection',features});
+  }
+  list.replaceChildren();
+  if (!selected) return;
+  const stop = stops.get(selected);
+  caption.textContent = stop ? stop.name : 'Aucun passage prévu à cet arrêt.';
+  for (const row of stop?.calls ?? []) {
+    if (!enabled.has(modeOf(row.mode))) continue;
+    const li = document.createElement('li');
+    const when = new Date(row.departure * 1000).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Paris'});
+    li.textContent = labels[modeOf(row.mode)] + ' ' + row.line + ' · ' + when;
+    if (row.line_id) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Info trafic';
+      button.setAttribute('aria-label', 'Info trafic ' + row.line);
+      button.onclick = () => showAlerts(row);
+      li.append(' ', button);
+    }
+    list.append(li);
+  }
+  if (!list.children.length && stop) caption.textContent += ' · Aucun passage dans les modes sélectionnés.';
+}
+
+for (const [mode, title] of Object.entries(labels)) {
+  const label = document.createElement('label');
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = true;
+  box.onchange = () => { if (box.checked) enabled.add(mode); else enabled.delete(mode); chooseLine(null); render(); };
+  const dot = document.createElement('span');
+  dot.className = 'mode-dot';
+  dot.style.backgroundColor = colors[mode];
+  dot.setAttribute('aria-hidden','true');
+  label.append(box, dot, title);
+  document.querySelector('#modes').append(label);
+}
+
+async function refresh() {
+  try {
+    const response = await fetch('/api/paris');
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    const next = new Map();
+    for (const row of data.departures) {
+      if (!next.has(row.id)) next.set(row.id, {name:row.name,calls:[]});
+      next.get(row.id).calls.push(row);
+    }
+    stops = next;
+    if (data.updatedAt) {
+      const age = Math.max(0, Math.floor((Date.now() / 1000 - data.updatedAt) / 60));
+      status.textContent = stops.size + ' points d’arrêt · Capture PRIM il y a ' + age + ' min'
+        + (age > 6 ? ' · données anciennes' : '');
+    } else {
+      status.textContent = 'En attente de la première capture PRIM.';
+    }
+    render();
+  } catch {
+    status.textContent = 'Les données ClickHouse sont momentanément indisponibles.';
+  }
+}
+
+document.querySelector('#show-stops').onchange = render;
+map.on('load', () => {
+  if (!map.getStyle().layers.some(layer => layer.type === 'fill-extrusion')) {
+    const building = map.getStyle().layers.find(layer => layer['source-layer'] === 'building');
+    if (building) map.addLayer({id:'volumes',type:'fill-extrusion',source:building.source,'source-layer':'building',minzoom:13,
+      paint:{'fill-extrusion-color':'#cecac4','fill-extrusion-height':['coalesce',['get','render_height'],6],
+        'fill-extrusion-base':['coalesce',['get','render_min_height'],0],'fill-extrusion-opacity':0.65}});
+  }
+  map.addSource('network',{type:'geojson',data:empty});
+  map.addLayer({id:'network',type:'line',source:'network',
+    layout:{'line-join':'round','line-cap':'round','line-sort-key':['case',['==',['get','mode'],'bus'],0,1]},
+    paint:{'line-color':['get','color'],'line-width':['interpolate',['linear'],['zoom'],10,['case',['==',['get','mode'],'bus'],.65,2],15,['case',['==',['get','mode'],'bus'],2.4,5]]}});
+  fetch('/api/paris/network').then(r=>r.json()).then(data=>{
+    network=data.features.sort((a,b)=>Object.keys(labels).indexOf(a.properties.mode)-Object.keys(labels).indexOf(b.properties.mode)
+      || a.properties.line.localeCompare(b.properties.line,'fr',{numeric:true}));
+    for(const {properties:p} of network) palette.set(p.id,p.color);
+    drawNetwork();
+  }).catch(()=>document.querySelector('#count').textContent='Tracés indisponibles');
+  map.on('click','network',event=>{
+    if(map.queryRenderedFeatures(event.point,{layers:['vehicles','vehicle-icons','vehicle-models','vehicle-labels','departures']}).length) return;
+    chooseLine(event.features[0].properties);
+  });
+  map.addSource('selected-line',{type:'geojson',data:empty});
+  map.addLayer({id:'selected-line',type:'line',source:'selected-line',paint:{'line-color':['get','color'],'line-width':4}});
+  map.addSource('departures',{type:'geojson',data:empty});
+  map.addLayer({id:'departures',type:'circle',source:'departures',paint:{
+    'circle-radius':['interpolate',['linear'],['zoom'],10,2,15,7],
+    'circle-color':['get','color'],'circle-stroke-width':1,'circle-stroke-color':'white'}});
+  map.addSource('vehicles',{type:'geojson',data:empty});
+  map.addLayer({id:'vehicles',type:'circle',source:'vehicles',filter:['==',['get','mode'],'other'],paint:{
+    'circle-radius':['interpolate',['linear'],['zoom'],10,3,16,8],
+    'circle-color':['get','color'],'circle-stroke-width':['case',['get','selected'],3,1.4],
+    'circle-stroke-color':['case',['get','selected'],'#172942','white']}});
+  map.addLayer({id:'vehicle-icons',type:'symbol',source:'vehicles',maxzoom:modelZoom,
+    filter:['!=',['get','mode'],'other'],layout:{
+      'icon-image':['get','sprite'],'icon-rotate':['get','bearing'],'icon-rotation-alignment':'map',
+      'icon-size':['interpolate',['linear'],['zoom'],10,.48,14,.85,16,1.2],
+      'icon-allow-overlap':true,'icon-ignore-placement':true}});
+  map.addSource('vehicle-bodies',{type:'geojson',data:empty});
+  map.addLayer({id:'vehicle-models',type:'fill-extrusion',source:'vehicle-bodies',minzoom:modelZoom,paint:{
+    'fill-extrusion-color':['get','color'],'fill-extrusion-height':['get','height'],
+    'fill-extrusion-base':['get','base'],'fill-extrusion-vertical-gradient':false}});
+  map.addLayer({id:'vehicle-labels',type:'symbol',source:'vehicles',minzoom:13.5,layout:{
+    'text-field':['get','label'],'text-size':12,'text-variable-anchor':['top','bottom','right','left'],
+    'text-radial-offset':0.7,'text-padding':1,'symbol-sort-key':['case',['get','selected'],0,1]
+  },paint:{'text-color':['get','color'],'text-halo-color':'white','text-halo-width':2}});
+  function selectVehicle(event) {
+    const id = event.features[0].properties.id;
+    const vehicle = live?.vehicles.find(item => item.id === id);
+    if (!vehicle) return;
+    selectedVehicle = id;
+    followButton.hidden = false;
+    selected = undefined;
+    list.replaceChildren();
+    map.getSource('selected-line').setData(collection([{type:'Feature',geometry:{type:'LineString',
+      coordinates:live.shapes[vehicle.shape].points},properties:{color:lineColor(vehicle)}}]));
+    showAlerts(vehicle);
+  }
+  map.on('click','vehicles',selectVehicle);
+  map.on('click','vehicle-icons',selectVehicle);
+  map.on('click','vehicle-models',selectVehicle);
+  map.on('click','vehicle-labels',selectVehicle);
+  map.on('click','departures',event => {
+    if (map.queryRenderedFeatures(event.point,{layers:['vehicles','vehicle-icons','vehicle-models','vehicle-labels']}).length) return;
+    selectedVehicle = undefined;
+    setFollow(false);
+    map.getSource('selected-line').setData(empty);
+    selected = event.features[0].properties.id;
+    alertRequest++;
+    traffic.replaceChildren();
+    render();
+  });
+  refresh();
+  refreshVehicles();
+  animateVehicles();
+  setInterval(refresh,30000);
+  setInterval(refreshVehicles,60000);
+});
+</script>
+</body>
+</html>
