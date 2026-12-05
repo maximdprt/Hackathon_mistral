@@ -19,6 +19,7 @@
 <div id="modes" aria-label="Modes de transport"></div>
 <p id="selection">Sélectionne un arrêt pour voir les prochains passages.</p>
 <ul id="departures"></ul>
+<section id="traffic" aria-live="polite"></section>
 </aside>
 <script>
 const labels = {metro:'Métro', bus:'Bus', tram:'Tram', rail:'RER et trains', other:'Autres lignes'};
@@ -32,6 +33,35 @@ let stops = new Map(), selected;
 const status = document.querySelector('#status');
 const list = document.querySelector('#departures');
 const caption = document.querySelector('#selection');
+const traffic = document.querySelector('#traffic');
+let alertRequest = 0;
+
+async function showAlerts(row) {
+  const requestId = ++alertRequest;
+  traffic.textContent = 'Chargement des alertes · ' + row.line;
+  try {
+    const response = await fetch('/api/alerts/' + encodeURIComponent(row.line_id));
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (requestId !== alertRequest) return;
+    const heading = document.createElement('h2');
+    heading.textContent = 'Info trafic · ' + row.line;
+    traffic.replaceChildren(heading);
+    const messages = data.alerts.length ? data.alerts : [
+      data.available ? 'Aucune alerte active publiée.' : 'Flux Info Trafic indisponible.'
+    ];
+    if (!data.available && data.alerts.length) messages.unshift('Derniers messages reçus.');
+    const items = document.createElement('ul');
+    for (const message of messages) {
+      const item = document.createElement('li');
+      item.textContent = message;
+      items.append(item);
+    }
+    traffic.append(items);
+  } catch {
+    if (requestId === alertRequest) traffic.textContent = 'Info Trafic indisponible pour cette ligne.';
+  }
+}
 
 function render() {
   const features = [];
@@ -52,6 +82,14 @@ function render() {
     const li = document.createElement('li');
     const when = new Date(row.departure * 1000).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Paris'});
     li.textContent = labels[modeOf(row.mode)] + ' ' + row.line + ' · ' + when;
+    if (row.line_id) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Info trafic';
+      button.setAttribute('aria-label', 'Info trafic ' + row.line);
+      button.onclick = () => showAlerts(row);
+      li.append(' ', button);
+    }
     list.append(li);
   }
   if (!list.children.length && stop) caption.textContent += ' · Aucun passage dans les modes sélectionnés.';
@@ -96,7 +134,12 @@ map.on('load', () => {
   map.addLayer({id:'departures',type:'circle',source:'departures',paint:{
     'circle-radius':['interpolate',['linear'],['zoom'],10,2,15,7],
     'circle-color':['get','color'],'circle-stroke-width':1,'circle-stroke-color':'white'}});
-  map.on('click','departures',event => { selected=event.features[0].properties.id; render(); });
+  map.on('click','departures',event => {
+    selected = event.features[0].properties.id;
+    alertRequest++;
+    traffic.replaceChildren();
+    render();
+  });
   refresh();
   setInterval(refresh,30000);
 });

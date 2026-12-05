@@ -211,6 +211,7 @@ def paris_departures(ch):
         SELECT s.stop_id AS id, s.stop_name AS name, lon, lat,
                if(p.mode = '', transform(r.route_type, ['0','1','2','3'], ['tram','metro','rail','bus'], 'other'), p.mode) AS mode,
                if(r.route_short_name = '', p.line_ref, r.route_short_name) AS line,
+               extract(p.line_ref, '(C[0-9]+)') AS line_id,
                toUnixTimestamp(parseDateTimeBestEffortOrNull(coalesce(nullIf(p.expected_departure, ''), p.expected_arrival))) AS departure
         FROM {ch.db}.prim_calls AS p FINAL
         INNER JOIN (
