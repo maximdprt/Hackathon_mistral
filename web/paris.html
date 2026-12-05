@@ -7,29 +7,36 @@
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.css">
 <script src="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.js"></script>
 <style>
-*{box-sizing:border-box}body{margin:0;color:#182922;background:#f6f7f1;font:14px Inter,"Helvetica Neue",sans-serif}#map{position:fixed;inset:0 0 0 320px}aside{position:fixed;inset:0 auto 0 0;width:320px;background:#fafbf7;border-right:1px solid #c5cdc3;overflow:auto;z-index:2}header{background:#152e27;color:white;padding:28px 22px 23px}header small{font:600 11px monospace;letter-spacing:.14em;color:#b5ed9e}h1{font-size:38px;letter-spacing:-.065em;margin:10px 0 3px}header p{margin:0;color:#d0ded2}section.panel,details{padding:18px 22px;border-bottom:1px solid #d5dcd3}h2,summary{font-size:15px;margin:0 0 10px;letter-spacing:-.025em}summary{cursor:pointer;font-weight:650}p{line-height:1.45;margin:7px 0}#modes{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}#modes label{padding:6px 9px;border:1px solid #c6d1c5;border-radius:20px;cursor:pointer;background:white}#modes input{accent-color:#195640}.mode-dot{display:none}input[type=search]{width:100%;padding:10px;border:1px solid #c2cec2;border-radius:7px;background:white}#routes{display:flex;gap:5px;flex-wrap:wrap;max-height:150px;overflow:auto;padding:8px 0}button{cursor:pointer}#routes button{border:1px solid #cdd5cc;border-left:5px solid var(--ink);background:white;color:#203a2e;border-radius:4px;padding:4px 7px;font-weight:650}#routes button[aria-pressed=true],#follow{background:#173d30;color:white}#follow{padding:8px;border:0;border-radius:5px}#vehicles-status{font-weight:680}#status,.note{font-size:12px;color:#51665a}ul{padding-left:18px}#count{font:600 12px monospace;color:#45644d}#overview{position:absolute;bottom:30px;right:12px;background:#fff;border:1px solid #aebfb2;border-radius:22px;padding:9px 14px;box-shadow:0 2px 8px #18352722}#mobile{display:none}@media(max-width:700px){#map{inset:0}aside{inset:auto 0 0;width:auto;max-height:48dvh;border-radius:16px 16px 0 0;box-shadow:0 -4px 20px #132f241a}header{padding:12px 18px}h1{font-size:25px;margin:2px 0}header p{display:none}#mobile{display:block;float:right;background:transparent;color:white;border:1px solid #80968b;padding:6px;border-radius:5px}aside.collapsed>:not(header){display:none}section.panel,details{padding:10px 18px}#overview{top:12px;bottom:auto;left:12px;right:auto}}
-#views{position:fixed;z-index:5;left:16px;top:14px;display:flex;gap:4px;padding:4px;background:#e6eee6;border-radius:12px}
-#views button,.prompts button,#new-chat{font:inherit;border:0;border-radius:8px;padding:8px 13px;background:transparent;color:#214436}
-#views button[aria-selected=true]{background:#173d30;color:white}
-aside{padding-top:60px;background:linear-gradient(#152e27 60px,#fafbf7 60px)}
-#assistant{position:fixed;inset:62px 0 0;background:#f8faf6;z-index:4;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+*{box-sizing:border-box}body{margin:0;color:#392015;background:#fff8f1;font:14px Inter,"Helvetica Neue",sans-serif}#map{position:fixed;inset:0 0 0 320px}aside{position:fixed;inset:0 auto 0 0;width:320px;background:#fffaf4;border-right:1px solid #e6cdb9;overflow:auto;z-index:2}header{background:#56260f;color:white;padding:28px 22px 23px}header small{font:600 11px monospace;letter-spacing:.14em;color:#ffb37d}h1{font-size:38px;letter-spacing:-.065em;margin:10px 0 3px}header p{margin:0;color:#fbe1cc}section.panel,details{padding:18px 22px;border-bottom:1px solid #eedacb}h2,summary{font-size:15px;margin:0 0 10px;letter-spacing:-.025em}summary{cursor:pointer;font-weight:650}p{line-height:1.45;margin:7px 0}#modes{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}#modes label{padding:6px 9px;border:1px solid #e5cdbb;border-radius:20px;cursor:pointer;background:white}#modes input{accent-color:#ae4216}.mode-dot{display:none}input[type=search]{width:100%;padding:10px;border:1px solid #e5cdbb;border-radius:7px;background:white}#routes{display:flex;gap:5px;flex-wrap:wrap;max-height:150px;overflow:auto;padding:8px 0}button{cursor:pointer}#routes button{border:1px solid #e7d2c2;border-left:5px solid var(--ink);background:white;color:#542a17;border-radius:4px;padding:4px 7px;font-weight:650}#routes button[aria-pressed=true],#follow{background:#ae4216;color:white}#follow{padding:8px;border:0;border-radius:5px}#vehicles-status{font-weight:680}#status,.note{font-size:12px;color:#765341}ul{padding-left:18px}#count{font:600 12px monospace;color:#8c4522}#overview{position:absolute;bottom:30px;right:12px;background:#fff;border:1px solid #dcab8d;border-radius:22px;padding:9px 14px;box-shadow:0 2px 8px #18352722}#mobile{display:none}@media(max-width:700px){#map{inset:0}aside{inset:auto 0 0;width:auto;max-height:48dvh;border-radius:16px 16px 0 0;box-shadow:0 -4px 20px #132f241a}header{padding:12px 18px}h1{font-size:25px;margin:2px 0}header p{display:none}#mobile{display:block;float:right;background:transparent;color:white;border:1px solid #c58360;padding:6px;border-radius:5px}aside.collapsed>:not(header){display:none}section.panel,details{padding:10px 18px}#overview{top:12px;bottom:auto;left:12px;right:auto}}
+#views{position:fixed;z-index:5;left:16px;top:14px;display:flex;gap:4px;padding:4px;background:#fff0e2;border-radius:12px}
+#views button,.prompts button,#new-chat{font:inherit;border:0;border-radius:8px;padding:8px 13px;background:transparent;color:#793616}
+#views button[aria-selected=true]{background:#ae4216;color:white}
+aside{padding-top:60px;background:linear-gradient(#56260f 60px,#fffaf4 60px)}
+#assistant{position:fixed;inset:0;background:#fffaf4;z-index:4;display:grid;grid-template-rows:72px minmax(0,1fr) auto}
 #assistant[hidden]{display:none}
-.chat-top{background:transparent;color:#182922;border-bottom:1px solid #e0e7de;padding:12px 24px;display:flex;justify-content:space-between;align-items:center}
-#new-chat,.prompts button{border:1px solid #cddacd;background:#fff}
-#chat-scroll{overflow:auto;padding:24px}
-#welcome,#messages,#composer{max-width:720px;width:100%;margin:auto}
-#welcome{padding:clamp(20px,12vh,130px) 0}
-#welcome h2{font-size:clamp(28px,5vw,46px);line-height:1.04}
-.prompts{display:flex;flex-wrap:wrap;gap:8px;margin-top:24px}
-#messages{display:flex;flex-direction:column;gap:20px}
-.message{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;margin:0}
-.message.user{align-self:flex-end;background:#e1eee0;padding:10px 15px;border-radius:16px;max-width:85%}
-#composer{padding:0 16px 16px}
-.chat-input{display:flex;align-items:center;gap:10px;padding:10px;background:white;border:1px solid #cddacd;border-radius:17px}
-#question{flex:1;min-width:0;resize:vertical;border:0;font:inherit;padding:8px;background:transparent}
-#send{border:0;border-radius:10px;padding:10px;background:#173d30;color:#fff}
+.chat-top{background:#fffcf8;color:#321b11;border-bottom:1px solid #f0dfd0;padding:12px 26px 12px 210px;display:flex;justify-content:space-between;align-items:center}
+#new-chat{border:1px solid #e8cdbb;background:#fff;white-space:nowrap}
+#chat-scroll{overflow:auto;display:flex;flex-direction:column;padding:28px 24px}
+#welcome,#messages,#composer{max-width:760px;width:100%;margin-inline:auto}
+#welcome{margin-block:auto;text-align:center;padding:30px 0}
+.welcome-icon{display:inline-grid;place-items:center;width:54px;height:54px;background:#ffe5cf;color:#a93e13;border-radius:18px;font-size:28px;margin-bottom:20px}
+#welcome h2{color:#2e190f;font-size:clamp(34px,6vw,58px);letter-spacing:-.065em;line-height:1.04;margin-bottom:15px}
+#welcome p{color:#765341;font-size:16px}
+.prompts{display:flex;justify-content:center;flex-wrap:wrap;gap:8px;margin-top:30px}
+.prompts button{padding:10px 14px;border:1px solid #efd6c3;background:#fffdf9}
+.prompts button:hover,#new-chat:hover{background:#ffead9}
+#messages{display:flex;flex-direction:column;gap:24px;padding-bottom:15px}
+#welcome:not([hidden]) + #messages{display:none}
+.message{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;margin:0;color:#321e15;font-size:15px}
+.message.user{align-self:flex-end;background:#ffe9d7;padding:12px 17px;border-radius:18px 18px 4px 18px;max-width:85%}
+#composer{padding:0 16px 21px}
+.chat-input{display:flex;align-items:center;gap:12px;padding:12px;background:white;border:1px solid #e6c6b0;border-radius:22px;box-shadow:0 12px 32px #79361612}
+.chat-input:focus-within{border-color:#ce632d}
+#question{flex:1;min-width:0;resize:vertical;max-height:180px;border:0;outline:none;font:inherit;padding:8px;background:transparent}
+#send{border:0;border-radius:14px;padding:12px 15px;background:#ae4216;color:#fff}
 #send:disabled{opacity:.55}
-@media(max-width:700px){#views{inset:auto 0 0;justify-content:center;border-radius:0;padding:6px 6px max(6px,env(safe-area-inset-bottom))}#views button{flex:1}aside{bottom:49px;padding-top:0;background:#fafbf7}#assistant{inset:0 0 calc(46px + env(safe-area-inset-bottom))}#chat-scroll{padding:16px}}
+#chat-status{text-align:center}
+@media(max-width:700px){#views{inset:auto 0 0;justify-content:center;border-radius:0;padding:6px 6px max(6px,env(safe-area-inset-bottom))}#views button{flex:1}aside{bottom:49px;padding-top:0;background:#fffaf4}#assistant{inset:0 0 calc(46px + env(safe-area-inset-bottom));grid-template-rows:54px minmax(0,1fr) auto}.chat-top{padding:8px 14px;gap:6px}#chat-scroll{padding:16px}#composer{padding-bottom:10px}}
 </style>
 </head>
 <body>
@@ -53,9 +60,10 @@ aside{padding-top:60px;background:linear-gradient(#152e27 60px,#fafbf7 60px)}
   <button id="chat-tab" type="button" role="tab" aria-selected="false" aria-controls="assistant">Assistant</button>
 </nav>
 <section id="assistant" role="tabpanel" aria-labelledby="chat-tab" hidden>
-  <header class="chat-top"><strong>Assistant transport · Mistral</strong><button id="new-chat" type="button">Nouvelle discussion</button></header>
+  <header class="chat-top"><strong>Assistant transport · Mistral</strong><button id="new-chat" type="button">＋ Nouvelle discussion</button></header>
   <div id="chat-scroll">
     <div id="welcome">
+      <span class="welcome-icon" aria-hidden="true">↗</span>
       <h2>Où veux-tu aller ?</h2>
       <p>Itinéraires, durées et perturbations en Île-de-France.</p>
       <div class="prompts">
@@ -101,7 +109,15 @@ aside{padding-top:60px;background:linear-gradient(#152e27 60px,#fafbf7 60px)}
   function message(role, content) {
     const row = document.createElement('p');
     row.className = 'message ' + role;
-    row.textContent = content;
+    for (const [index, part] of content.split('**').entries()) {
+      if (role === 'assistant' && index % 2) {
+        const strong = document.createElement('strong');
+        strong.textContent = part;
+        row.append(strong);
+      } else {
+        row.append(role === 'user' && index ? '**' + part : part);
+      }
+    }
     log.append(row);
     row.scrollIntoView({block:'end'});
     return row;
