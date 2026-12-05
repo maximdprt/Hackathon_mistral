@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.css">
 <script src="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.js"></script>
 <style>
-*{box-sizing:border-box}body{margin:0;color:#1f2937;font:15px system-ui}#map{position:fixed;inset:0}aside{position:absolute;top:16px;left:16px;width:min(330px,calc(100% - 80px));padding:18px;background:white;border-radius:12px;box-shadow:0 6px 22px #19263738;max-height:85vh;overflow:auto}h1{font-size:21px;margin:0}p{margin:8px 0}label{display:inline-block;margin:4px 8px 4px 0}ul{padding-left:20px}a{color:#622d94}
+*{box-sizing:border-box}body{margin:0;color:#1f2937;font:15px system-ui}#map{position:fixed;inset:0}aside{position:absolute;top:16px;left:16px;width:min(330px,calc(100% - 80px));padding:18px;background:white;border-radius:12px;box-shadow:0 6px 22px #19263738;max-height:85vh;overflow:auto}h1{font-size:21px;margin:0}p{margin:8px 0}label{display:inline-block;margin:4px 8px 4px 0}ul{padding-left:20px}a{color:#622d94}.mode-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 4px}button#follow{padding:7px 10px;border:1px solid #aeb8c9;border-radius:7px;background:#fff;color:#233353;cursor:pointer}
 </style>
 </head>
 <body>
@@ -19,14 +19,16 @@
 <label><input id="show-stops" type="checkbox"> Afficher les arrêts</label>
 <p id="status" role="status">Chargement…</p>
 <div id="modes" aria-label="Modes de transport"></div>
-<p id="selection">Clique sur un véhicule pour voir son tracé et les alertes de sa ligne.</p>
+<p id="selection">Zoome pour afficher les numéros de ligne. Clique sur un véhicule pour ouvrir sa fiche.</p>
+<button type="button" id="follow" aria-pressed="false" hidden>Suivre ce véhicule</button>
 <ul id="departures"></ul>
 <section id="traffic" aria-live="polite"></section>
 </aside>
 <script>
 const labels = {metro:'Métro', bus:'Bus', tram:'Tram', rail:'RER et trains', other:'Autres lignes'};
 const colors = {metro:'#6744bd', bus:'#237d5f', tram:'#a1415b', rail:'#2464a2', other:'#576779'};
-const modeOf = mode => mode in labels ? mode : 'other';
+const modeOf = mode => Object.hasOwn(labels, mode) ? mode : 'other';
+const modeAbbrev = {metro:'M', bus:'B', tram:'T', rail:'R', other:'•'};
 const enabled = new Set(Object.keys(labels));
 const empty = {type:'FeatureCollection',features:[]};
 const map = new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/bright',center:[2.35,48.8565],zoom:12,pitch:40});
@@ -35,6 +37,16 @@ let stops = new Map(), selected, selectedVehicle, live;
 let generation = 0;
 const shown = new Map();
 const vehicleStatus = document.querySelector('#vehicles-status');
+const followButton = document.querySelector('#follow');
+let following = false;
+function setFollow(value) {
+  following = value;
+  followButton.setAttribute('aria-pressed', String(value));
+  followButton.textContent = value ? 'Arrêter le suivi' : 'Suivre ce véhicule';
+  if (!selectedVehicle) followButton.hidden = true;
+}
+followButton.onclick = () => setFollow(!following);
+map.on('dragstart', () => setFollow(false));
 const bounds = [2.22, 48.80, 2.48, 48.92];
 const point = (coordinates, properties) => ({type:'Feature',geometry:{type:'Point',coordinates},properties});
 const collection = features => ({type:'FeatureCollection',features});
@@ -89,9 +101,16 @@ function animateVehicles() {
       if (!position) continue;
       const [x,y] = position.coordinates;
       if (x < bounds[0] || x > bounds[2] || y < bounds[1] || y > bounds[3]) continue;
-      if (vehicle.id === selectedVehicle) caption.textContent = labels[mode] + ' ' + vehicle.line + ' · '
-        + vehicle.destination + ' · prochain arrêt : ' + position.next;
-      visible.push(point(position.coordinates, {id:vehicle.id,color:colors[mode]}));
+      const isSelected = vehicle.id === selectedVehicle;
+      if (isSelected) {
+        caption.textContent = labels[mode] + ' ' + vehicle.line + ' · '
+          + vehicle.destination + ' · prochain arrêt : ' + position.next;
+        if (following) {
+          map.easeTo({center:position.coordinates,zoom:Math.max(15,map.getZoom()),duration:230});
+        }
+      }
+      visible.push(point(position.coordinates, {id:vehicle.id,color:colors[mode],
+        label:modeAbbrev[mode] + ' ' + vehicle.line, selected:isSelected}));
     }
     const age = Math.max(0, Math.floor((now - live.updatedAt) / 60));
     vehicleStatus.textContent = live.updatedAt
@@ -110,12 +129,15 @@ async function refreshVehicles() {
     if (!response.ok) throw new Error();
     const data = await response.json();
     if (request !== generation) return;
-    live = {...data, received:performance.now(),
+    const sentAt = Date.parse(response.headers.get('Date')) / 1000;
+    live = {...data, now:Number.isFinite(sentAt) ? Math.max(data.now, sentAt) : data.now,
+      received:performance.now(),
       shapes:Object.fromEntries(Object.entries(data.shapes).map(([id,path]) => [id,buildShape(path)]))};
     const active = new Set(live.vehicles.map(vehicle => vehicle.id));
     for (const id of shown.keys()) if (!active.has(id)) shown.delete(id);
     if (!active.has(selectedVehicle) && selectedVehicle) {
       selectedVehicle = undefined;
+      setFollow(false);
       caption.textContent = 'Ce véhicule n’est plus dans la dernière capture.';
       map.getSource('selected-line').setData(empty);
     }
@@ -195,7 +217,11 @@ for (const [mode, title] of Object.entries(labels)) {
   box.type = 'checkbox';
   box.checked = true;
   box.onchange = () => { if (box.checked) enabled.add(mode); else enabled.delete(mode); render(); };
-  label.append(box, title);
+  const dot = document.createElement('span');
+  dot.className = 'mode-dot';
+  dot.style.backgroundColor = colors[mode];
+  dot.setAttribute('aria-hidden','true');
+  label.append(box, dot, title);
   document.querySelector('#modes').append(label);
 }
 
@@ -240,21 +266,30 @@ map.on('load', () => {
   map.addSource('vehicles',{type:'geojson',data:empty});
   map.addLayer({id:'vehicles',type:'circle',source:'vehicles',paint:{
     'circle-radius':['interpolate',['linear'],['zoom'],10,3,16,8],
-    'circle-color':['get','color'],'circle-stroke-width':1.4,'circle-stroke-color':'white'}});
-  map.on('click','vehicles',event => {
+    'circle-color':['get','color'],'circle-stroke-width':['case',['get','selected'],3,1.4],
+    'circle-stroke-color':['case',['get','selected'],'#172942','white']}});
+  map.addLayer({id:'vehicle-labels',type:'symbol',source:'vehicles',minzoom:13.5,layout:{
+    'text-field':['get','label'],'text-size':12,'text-variable-anchor':['top','bottom','right','left'],
+    'text-radial-offset':0.7,'text-padding':1,'symbol-sort-key':['case',['get','selected'],0,1]
+  },paint:{'text-color':['get','color'],'text-halo-color':'white','text-halo-width':2}});
+  function selectVehicle(event) {
     const id = event.features[0].properties.id;
     const vehicle = live?.vehicles.find(item => item.id === id);
     if (!vehicle) return;
     selectedVehicle = id;
+    followButton.hidden = false;
     selected = undefined;
     list.replaceChildren();
     map.getSource('selected-line').setData(collection([{type:'Feature',geometry:{type:'LineString',
       coordinates:live.shapes[vehicle.shape].points},properties:{color:colors[modeOf(vehicle.mode)]}}]));
     showAlerts(vehicle);
-  });
+  }
+  map.on('click','vehicles',selectVehicle);
+  map.on('click','vehicle-labels',selectVehicle);
   map.on('click','departures',event => {
-    if (map.queryRenderedFeatures(event.point,{layers:['vehicles']}).length) return;
+    if (map.queryRenderedFeatures(event.point,{layers:['vehicles','vehicle-labels']}).length) return;
     selectedVehicle = undefined;
+    setFollow(false);
     map.getSource('selected-line').setData(empty);
     selected = event.features[0].properties.id;
     alertRequest++;
