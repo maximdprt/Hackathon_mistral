@@ -7,22 +7,24 @@
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.css">
 <script src="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.js"></script>
 <style>
-*{box-sizing:border-box}body{margin:0;color:#1f2937;font:15px system-ui}#map{position:fixed;inset:0}aside{position:absolute;top:16px;left:16px;width:min(330px,calc(100% - 80px));padding:18px;background:white;border-radius:12px;box-shadow:0 6px 22px #19263738;max-height:85vh;overflow:auto}h1{font-size:21px;margin:0}p{margin:8px 0}label{display:inline-block;margin:4px 8px 4px 0}ul{padding-left:20px}a{color:#622d94}.mode-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 4px}button#follow{padding:7px 10px;border:1px solid #aeb8c9;border-radius:7px;background:#fff;color:#233353;cursor:pointer}
+*{box-sizing:border-box}body{margin:0;color:#182922;background:#f6f7f1;font:14px Inter,"Helvetica Neue",sans-serif}#map{position:fixed;inset:0 0 0 320px}aside{position:fixed;inset:0 auto 0 0;width:320px;background:#fafbf7;border-right:1px solid #c5cdc3;overflow:auto;z-index:2}header{background:#152e27;color:white;padding:28px 22px 23px}header small{font:600 11px monospace;letter-spacing:.14em;color:#b5ed9e}h1{font-size:38px;letter-spacing:-.065em;margin:10px 0 3px}header p{margin:0;color:#d0ded2}section.panel,details{padding:18px 22px;border-bottom:1px solid #d5dcd3}h2,summary{font-size:15px;margin:0 0 10px;letter-spacing:-.025em}summary{cursor:pointer;font-weight:650}p{line-height:1.45;margin:7px 0}#modes{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}#modes label{padding:6px 9px;border:1px solid #c6d1c5;border-radius:20px;cursor:pointer;background:white}#modes input{accent-color:#195640}.mode-dot{display:none}input[type=search]{width:100%;padding:10px;border:1px solid #c2cec2;border-radius:7px;background:white}#routes{display:flex;gap:5px;flex-wrap:wrap;max-height:150px;overflow:auto;padding:8px 0}button{cursor:pointer}#routes button{border:1px solid #cdd5cc;border-left:5px solid var(--ink);background:white;color:#203a2e;border-radius:4px;padding:4px 7px;font-weight:650}#routes button[aria-pressed=true],#follow{background:#173d30;color:white}#follow{padding:8px;border:0;border-radius:5px}#vehicles-status{font-weight:680}#status,.note{font-size:12px;color:#51665a}ul{padding-left:18px}#count{font:600 12px monospace;color:#45644d}#overview{position:absolute;bottom:30px;right:12px;background:#fff;border:1px solid #aebfb2;border-radius:22px;padding:9px 14px;box-shadow:0 2px 8px #18352722}#mobile{display:none}@media(max-width:700px){#map{inset:0}aside{inset:auto 0 0;width:auto;max-height:48dvh;border-radius:16px 16px 0 0;box-shadow:0 -4px 20px #132f241a}header{padding:12px 18px}h1{font-size:25px;margin:2px 0}header p{display:none}#mobile{display:block;float:right;background:transparent;color:white;border:1px solid #80968b;padding:6px;border-radius:5px}aside.collapsed>:not(header){display:none}section.panel,details{padding:10px 18px}#overview{top:12px;bottom:auto;left:12px;right:auto}}
 </style>
 </head>
 <body>
 <div id="map" aria-label="Carte des transports à Paris"></div>
+<button id="overview">Vue d’ensemble ↗</button>
 <aside>
-<h1>Paris · Transports en mouvement</h1>
-<p id="vehicles-status" role="status">Chargement des véhicules…</p>
-<p>Positions estimées à partir des passages PRIM.</p>
-<label><input id="show-stops" type="checkbox"> Afficher les arrêts</label>
-<p id="status" role="status">Chargement…</p>
+<header><button id="mobile" aria-expanded="true">Replier</button><small>ATLAS DES TRANSPORTS</small><h1>Paris en lignes</h1><p>Paris et proche couronne</p></header>
+<section class="panel"><h2>Réseau <span id="count"></span></h2>
 <div id="modes" aria-label="Modes de transport"></div>
-<p id="selection">Clique sur un tram puis sur « Suivre ce véhicule » pour voir la rame en 3D.</p>
+<input id="search" type="search" aria-label="Rechercher une ligne" placeholder="Rechercher une ligne…">
+<div id="routes" aria-label="Lignes du réseau"></div>
+<label><input id="show-stops" type="checkbox"> Afficher les arrêts</label></section>
+<section class="panel"><h2>Circulation</h2><p id="vehicles-status" role="status">Chargement des véhicules…</p>
+<p class="note">Positions estimées à partir des passages PRIM.</p><p id="status" role="status"></p></section>
+<section class="panel"><h2>Suivi</h2><p id="selection">Sélectionne une ligne ou un véhicule sur la carte.</p>
 <button type="button" id="follow" aria-pressed="false" hidden>Suivre ce véhicule</button>
-<ul id="departures"></ul>
-<section id="traffic" aria-live="polite"></section>
+<ul id="departures"></ul><section id="traffic" aria-live="polite"></section></section>
 </aside>
 <script>
 const labels = {metro:'Métro', bus:'Bus', tram:'Tram', rail:'RER et trains', other:'Autres lignes'};
@@ -31,7 +33,7 @@ const modeOf = mode => Object.hasOwn(labels, mode) ? mode : 'other';
 const modeAbbrev = {metro:'M', bus:'B', tram:'T', rail:'R', other:'•'};
 const enabled = new Set(Object.keys(labels));
 const empty = {type:'FeatureCollection',features:[]};
-const map = new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/bright',center:[2.35,48.8565],zoom:12,pitch:40});
+const map = new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/bright',center:[2.35,48.8565],zoom:11.5,pitch:12});
 map.addControl(new maplibregl.NavigationControl(), 'top-right');
 let stops = new Map(), selected, selectedVehicle, live;
 let generation = 0;
@@ -55,6 +57,54 @@ const tramCars = [
 ];
 const point = (coordinates, properties) => ({type:'Feature',geometry:{type:'Point',coordinates},properties});
 const collection = features => ({type:'FeatureCollection',features});
+
+let network = [], focusLine;
+const palette = new Map();
+const lineColor = row => palette.get(row.line_id) || colors[modeOf(row.mode)];
+function drawNetwork(){
+  const available = network.filter(f => enabled.has(f.properties.mode));
+  const search = document.querySelector('#search').value.trim().toLowerCase();
+  const buttons = document.querySelector('#routes');
+  buttons.replaceChildren();
+  document.querySelector('#count').textContent = available.length + ' lignes';
+  for(const {properties:p} of available){
+    if(!(labels[p.mode]+' '+p.line).toLowerCase().includes(search)) continue;
+    const btn=document.createElement('button');
+    btn.textContent=modeAbbrev[p.mode]+' '+p.line;
+    btn.style.setProperty('--ink',p.color);
+    btn.setAttribute('aria-pressed',String(focusLine===p.id));
+    btn.onclick=()=>chooseLine(focusLine===p.id ? null : p);
+    buttons.append(btn);
+  }
+  if(map.getSource('network')){
+    map.getSource('network').setData(collection(available));
+    map.setPaintProperty('network','line-opacity',focusLine?
+      ['case',['==',['get','id'],focusLine],1,.09]:
+      ['case',['==',['get','mode'],'bus'],.48,.93]);
+  }
+}
+function chooseLine(p){
+  focusLine=p?.id;
+  selected=selectedVehicle=undefined;
+  setFollow(false);
+  list.replaceChildren(); traffic.replaceChildren(); alertRequest++;
+  map.getSource('selected-line')?.setData(empty);
+  caption.textContent=p ? labels[p.mode]+' '+p.line : 'Sélectionne une ligne ou un véhicule sur la carte.';
+  if(p) showAlerts({line:p.line,line_id:p.id});
+  drawNetwork();
+}
+document.querySelector('#overview').onclick=()=>{
+  enabled.clear(); Object.keys(labels).forEach(m=>enabled.add(m));
+  document.querySelectorAll('#modes input').forEach(e=>e.checked=true);
+  document.querySelector('#search').value='';
+  chooseLine(null); render();
+  map.fitBounds([[bounds[0],bounds[1]],[bounds[2],bounds[3]]],{padding:26,pitch:0,bearing:0});
+};
+document.querySelector('#mobile').onclick=e=>{
+  const closed=document.querySelector('aside').classList.toggle('collapsed');
+  e.target.textContent=closed?'Déplier':'Replier'; e.target.setAttribute('aria-expanded',String(!closed));
+};
+document.querySelector('#search').oninput=drawNetwork;
 
 function buildShape(points) {
   const distances = [0];
@@ -173,7 +223,7 @@ function animateVehicles() {
     const now = live.now + (performance.now() - live.received) / 1000;
     for (const vehicle of live.vehicles) {
       const mode = modeOf(vehicle.mode);
-      if (!enabled.has(mode)) continue;
+      if (!enabled.has(mode) || (focusLine && focusLine !== vehicle.line_id)) continue;
       const shape = live.shapes[vehicle.shape];
       if (!shape) continue;
       const position = vehiclePosition(vehicle, shape, now);
@@ -190,7 +240,7 @@ function animateVehicles() {
             pitch:mode === 'tram' ? Math.max(map.getPitch(), 52) : map.getPitch(),duration:230});
         }
       }
-      visible.push(point(position.coordinates, {id:vehicle.id,color:colors[mode],mode,
+      visible.push(point(position.coordinates, {id:vehicle.id,color:lineColor(vehicle),mode,
         label:modeAbbrev[mode] + ' ' + vehicle.line, selected:isSelected}));
       if (mode === 'tram' && zoom >= tramDetailZoom - .5 && viewport.contains(position.coordinates)) {
         tramBody(trams, vehicle, shape, position.distance);
@@ -273,7 +323,7 @@ function render() {
     for (const [id, stop] of stops) {
       const row = stop.calls.find(call => enabled.has(modeOf(call.mode)));
       if (row && showStops) features.push({type:'Feature',geometry:{type:'Point',coordinates:[row.lon,row.lat]},
-        properties:{id,color:colors[modeOf(row.mode)]}});
+        properties:{id,color:lineColor(row)}});
     }
     map.getSource('departures').setData({type:'FeatureCollection',features});
   }
@@ -304,7 +354,7 @@ for (const [mode, title] of Object.entries(labels)) {
   const box = document.createElement('input');
   box.type = 'checkbox';
   box.checked = true;
-  box.onchange = () => { if (box.checked) enabled.add(mode); else enabled.delete(mode); render(); };
+  box.onchange = () => { if (box.checked) enabled.add(mode); else enabled.delete(mode); chooseLine(null); render(); };
   const dot = document.createElement('span');
   dot.className = 'mode-dot';
   dot.style.backgroundColor = colors[mode];
@@ -345,6 +395,20 @@ map.on('load', () => {
       paint:{'fill-extrusion-color':'#cecac4','fill-extrusion-height':['coalesce',['get','render_height'],6],
         'fill-extrusion-base':['coalesce',['get','render_min_height'],0],'fill-extrusion-opacity':0.65}});
   }
+  map.addSource('network',{type:'geojson',data:empty});
+  map.addLayer({id:'network',type:'line',source:'network',
+    layout:{'line-join':'round','line-cap':'round','line-sort-key':['case',['==',['get','mode'],'bus'],0,1]},
+    paint:{'line-color':['get','color'],'line-width':['interpolate',['linear'],['zoom'],10,['case',['==',['get','mode'],'bus'],.65,2],15,['case',['==',['get','mode'],'bus'],2.4,5]]}});
+  fetch('/api/paris/network').then(r=>r.json()).then(data=>{
+    network=data.features.sort((a,b)=>Object.keys(labels).indexOf(a.properties.mode)-Object.keys(labels).indexOf(b.properties.mode)
+      || a.properties.line.localeCompare(b.properties.line,'fr',{numeric:true}));
+    for(const {properties:p} of network) palette.set(p.id,p.color);
+    drawNetwork();
+  }).catch(()=>document.querySelector('#count').textContent='Tracés indisponibles');
+  map.on('click','network',event=>{
+    if(map.queryRenderedFeatures(event.point,{layers:['vehicles','tram-icons','tram-models','vehicle-labels','departures']}).length) return;
+    chooseLine(event.features[0].properties);
+  });
   map.addSource('selected-line',{type:'geojson',data:empty});
   map.addLayer({id:'selected-line',type:'line',source:'selected-line',paint:{'line-color':['get','color'],'line-width':4}});
   map.addSource('departures',{type:'geojson',data:empty});
@@ -378,7 +442,7 @@ map.on('load', () => {
     selected = undefined;
     list.replaceChildren();
     map.getSource('selected-line').setData(collection([{type:'Feature',geometry:{type:'LineString',
-      coordinates:live.shapes[vehicle.shape].points},properties:{color:colors[modeOf(vehicle.mode)]}}]));
+      coordinates:live.shapes[vehicle.shape].points},properties:{color:lineColor(vehicle)}}]));
     showAlerts(vehicle);
   }
   map.on('click','vehicles',selectVehicle);

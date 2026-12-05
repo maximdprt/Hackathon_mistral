@@ -325,6 +325,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(503, "Données Paris indisponibles")
                 return
             self.reply(json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        elif path == "/api/paris/network":
+            import gzip
+            body = gzip.decompress((ROOT / "web/paris-network.json.gz").read_bytes())
+            self.reply(body, "application/json", compress=True)
         elif path == "/paris":
             self.reply((ROOT / "web/paris.html").read_bytes(), "text/html; charset=utf-8")
         elif path in {"/api/network", "/api/live"}:
