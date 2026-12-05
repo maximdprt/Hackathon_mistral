@@ -28,6 +28,16 @@ MISTRAL_API_KEY=ta_cle_ici
 - Faire `git pull origin main` régulièrement pour rester à jour
 - Ne jamais commiter de secrets (`.env`, clés API)
 
+## Trajet intelligent (forecast, then prescribe)
+
+Ouvrir http://127.0.0.1:8765/ après `python app.py`. Dans le chat : « De Gare de l'Est à La Défense vers 18h, le plus fiable possible ». Mistral Large 4 extrait les paramètres en function calling (repli regex), l'algorithme `trip.py` calcule 3 options, l'humain valide (jeton d'approbation obligatoire côté serveur), puis la vue immersive `web/trajet_immersif.html` démarre.
+
+Algorithme : Dijkstra sur des états (station, ligne), correspondance = 4 min, contrainte de places (q10 < 1 → +15 min). Coût d'un segment : RAPIDE = q50, FIABLE = q50 + (q90 − q50), CONFORT = q50 × (1 + 1,5 × occupation). Recommandation = argmin(ETA q50 + 0,5 × (ETA q90 − ETA q50) + 5 × occupation).
+
+Honnêteté : les quantiles par segment viennent pour l'instant d'une baseline saisonnière étiquetée dans l'UI (Timestral n'était pas installable sur ce poste à temps), le graphe compte 12 stations et 20 segments, la traçabilité Langfuse n'est pas encore branchée (spans renvoyés dans la réponse `trace`), et le badge Starlink est une simulation de connectivité, pas de l'imagerie.
+
+![Trajet mobile](docs/img/trajet_mobile.png) ![Vue immersive](docs/img/trajet_immersif.png)
+
 ## Lancer Paris 3D + transports en direct (branche maxim)
 
 Carte 3D de Corentin (`paris3d/`) avec les transports de Clément (`app.py`) et les modèles GLB (`paris3d/public/models/`).
