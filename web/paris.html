@@ -279,7 +279,11 @@ async function loadCity(next){
     if (request !== cityRequest) return;
     city = next;
     map.getSource('mobility-live').setData(empty);
-    cityBounds = regional ? coverage(data.features) : cities[city]?.[1];
+    cityBounds = regional || next === 'sncf' ? coverage(data.features) : cities[city]?.[1];
+    if (next === 'sncf') {
+      enabled.add('rail');
+      document.querySelectorAll('#modes input')[Object.keys(labels).indexOf('rail')].checked = true;
+    }
     if(regional){
       const entry = catalogNetworks.find(n=>n.id===next);
       networkStatus.textContent = (entry?.name || 'Réseau')+' · '+(data.features.length ? data.features.length+' lignes' : 'Tracés GTFS indisponibles');
@@ -291,7 +295,7 @@ async function loadCity(next){
     document.querySelector('#show-stops').disabled = city !== 'paris';
     if(city !== 'paris'){
       vehicleStatus.textContent = 'Chargement des positions publiées…';
-      status.textContent = 'Certains tracés relient les arrêts du GTFS.';
+      status.textContent = next === 'sncf' ? 'Réseau national · les traits relient les gares desservies.' : 'Certains tracés relient les arrêts du GTFS.';
     } else {
       refresh();
     }
@@ -313,7 +317,7 @@ async function reloadMobility(){
   const request = ++feedRequest;
   const list = document.querySelector('#live-items');
   try {
-    const response = await fetch(catalogId(target) ? '/api/mobility-catalog/'+target+'/live' : '/api/mobility-live/'+target);
+    const response = await fetch(catalogId(target) ? '/api/mobility-catalog/'+target+'/live' : '/api/mobility-live/'+(target === 'sncf' ? 'paris' : target));
     if (!response.ok) throw new Error();
     const data = await response.json();
     if (request !== feedRequest) return;
@@ -327,7 +331,8 @@ async function reloadMobility(){
       cityBounds=[view.getWest(),view.getSouth(),view.getEast(),view.getNorth()];
       map.fitBounds(view,{padding:48,maxZoom:14});
     }
-    if (target !== 'paris') vehicleStatus.textContent = data.positions.length
+    if (target === 'sncf') vehicleStatus.textContent = 'SNCF · horaires actualisés et alertes';
+    else if (target !== 'paris') vehicleStatus.textContent = data.positions.length
       ? data.positions.length + ' véhicules · positions opérateur'
       : data.errors.length ? 'Flux opérateur partiellement indisponible' : 'Aucune position opérateur disponible actuellement';
     const rows = [...data.alerts];
@@ -738,6 +743,7 @@ map.on('load', () => {
   setInterval(reloadMobility,20000);
   const citySelector = document.querySelector('#city');
   for(const [id,[name]] of Object.entries(cities)) citySelector.add(new Option(name,id));
+  citySelector.add(new Option('France · TGV, TER et Intercités','sncf'), 1);
   citySelector.onchange = () => loadCity(citySelector.value);
   loadCity('paris');
   fetch('/api/mobility-catalog').then(response=>{
