@@ -319,6 +319,22 @@ def mistral_completion(messages, *, json_mode=False, max_tokens=750):
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
+        if self.path in {"/api/trip/plan", "/api/trip/approve"}:
+            import trip
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if size > 20000:
+                    raise ValueError
+                data = json.loads(self.rfile.read(size) or b"{}")
+            except (ValueError, json.JSONDecodeError):
+                self.send_error(400)
+                return
+            if self.path == "/api/trip/plan":
+                result = trip.handle_plan(str(data.get("message", ""))[:1000], setting("MISTRAL_API_KEY"))
+            else:
+                result = trip.handle_approve(str(data.get("token", "")), data.get("option"), data.get("approved") is True)
+            self.reply(json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+            return
         if self.path == "/api/paris/chat":
             if self.headers.get("Origin") != f"http://{self.headers.get('Host')}":
                 self.send_error(403)
@@ -421,8 +437,20 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 payload = snapshot()
             self.reply(json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
-        elif path == "/":
+        elif path in {"/", "/app"}:
+            self.reply((ROOT / "web/app.html").read_bytes(), "text/html; charset=utf-8")
+        elif path == "/t6":
             self.reply((ROOT / "web/index.html").read_bytes(), "text/html; charset=utf-8")
+        elif path == "/trajet_immersif.html":
+            self.reply((ROOT / "web/trajet_immersif.html").read_bytes(), "text/html; charset=utf-8")
+        elif path == "/api/trip/stations":
+            import trip
+            hour = float(re.sub(r"[^0-9.]", "", self.path.partition("hour=")[2]) or time.localtime().tm_hour)
+            payload = {**trip.STATIONS_GEOJSON, "crowd": {sid: trip.crowd(sid, hour) for sid in trip.STATIONS},
+                       "segments": [{"from": a, "to": b, "line": ln, "color": trip.LINE_COLORS[ln],
+                                     "occupancy": trip.forecast(a, b, ln, n, hour)["occupancy"]} for a, b, ln, n in trip.SEGMENTS],
+                       "model": trip.FORECAST_MODEL}
+            self.reply(json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
         else:
             self.send_error(404)
 
