@@ -107,3 +107,9 @@ Pour reproduire la démo, suivre le [README](README.md) et télécharger le [ZIP
 La base partagée `mobilite` contient le ZIP IDFM d’origine et ses 14 fichiers importés, soit 18 323 406 lignes au total pour le fichier vérifié. Chaque import est identifié par la somme SHA-256 de son archive. Les tables `gtfs_*` gardent les champs sources et leur numéro de ligne.
 
 Le collecteur global `import_clickhouse.py --watch-prim 180` archive les réponses PRIM et écrit les passages dans `prim_calls`. Le serveur publie une vue des départs à Paris et en proche couronne via `/paris`. Elle rapproche les références PRIM des arrêts et lignes du GTFS, y compris les zones d’arrêt ferroviaires `monomodalStopPlace`. Elle affiche les arrêts avec des prévisions, pas la position des véhicules. Le mouvement sur tracé reste validé sur le T6. Le collecteur doit être hébergé pour continuer au-delà d'une session locale.
+
+### Positions mesurées et incidents
+
+Pour afficher un véhicule sans interpolation, il faut une source qui publie un identifiant véhicule, des coordonnées et l'heure de mesure, par exemple GTFS-RT VehiclePosition ou SIRI VehicleMonitoring. Avec le jeton du projet, les deux points d'accès testés ont répondu HTTP 403. La requête publique PRIM EstimatedTimetable renvoie des prévisions de passage. Elle alimente la carte des arrêts et le prototype d'estimation du T6. Le suivi mesuré sur Paris dépend d'un accès opérateur et des droits d'affichage correspondants.
+
+La vue Paris relie chaque prochain passage à une ligne. Son bouton Info trafic consulte les messages officiels de cette ligne via Navitia Info Trafic v2 et indique quand la source est indisponible. Les incidents et les positions viennent de sources distinctes.

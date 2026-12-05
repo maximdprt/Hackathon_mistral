@@ -228,8 +228,8 @@ class PlainText(HTMLParser):
         self.parts.append(data)
 
 
-def alerts():
-    route = quote(f"line:IDFM:{LINE}", safe="")
+def alerts(line=LINE):
+    route = quote(f"line:IDFM:{line}", safe="")
     payload = api(f"v2/navitia/line_reports/lines/{route}/line_reports?count=100")
     result = []
     now = datetime.now(PARIS).strftime("%Y%m%dT%H%M%S")
@@ -301,7 +301,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.partition("?")[0]
-        if path == "/api/paris":
+        if path.startswith("/api/alerts/"):
+            line = path.removeprefix("/api/alerts/")
+            if not re.fullmatch(r"C[0-9]{5}", line):
+                self.send_error(400, "Référence de ligne invalide")
+                return
+            messages, available, updated = cached(("Info Trafic", line), 300, lambda: alerts(line))
+            payload = {"alerts": messages or [], "available": available, "updatedAt": updated}
+            self.reply(json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        elif path == "/api/paris":
             from import_clickhouse import ClickHouse, paris_departures
             payload, healthy, _ = cached("Paris ClickHouse", 30, lambda: paris_departures(ClickHouse()))
             if not healthy:
