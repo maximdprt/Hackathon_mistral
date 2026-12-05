@@ -19,7 +19,7 @@
 <label><input id="show-stops" type="checkbox"> Afficher les arrêts</label>
 <p id="status" role="status">Chargement…</p>
 <div id="modes" aria-label="Modes de transport"></div>
-<p id="selection">Zoome pour afficher les numéros de ligne. Clique sur un véhicule pour ouvrir sa fiche.</p>
+<p id="selection">Clique sur un tram puis sur « Suivre ce véhicule » pour voir la rame en 3D.</p>
 <button type="button" id="follow" aria-pressed="false" hidden>Suivre ce véhicule</button>
 <ul id="departures"></ul>
 <section id="traffic" aria-live="polite"></section>
@@ -48,6 +48,11 @@ function setFollow(value) {
 followButton.onclick = () => setFollow(!following);
 map.on('dragstart', () => setFollow(false));
 const bounds = [2.22, 48.80, 2.48, 48.92];
+const tramDetailZoom = 16.25;
+const tramCars = [
+  {offset:12.9,length:7.6}, {offset:6.5,length:4.7}, {offset:0,length:7.8},
+  {offset:-6.5,length:4.7}, {offset:-12.9,length:7.6}
+];
 const point = (coordinates, properties) => ({type:'Feature',geometry:{type:'Point',coordinates},properties});
 const collection = features => ({type:'FeatureCollection',features});
 
@@ -76,6 +81,10 @@ function vehiclePosition(vehicle, shape, now) {
   const last = shown.get(vehicle.id);
   if (last?.shape === vehicle.shape) distance = Math.max(last.distance, distance);
   shown.set(vehicle.id, {shape: vehicle.shape, distance});
+  return {coordinates:coordinatesAt(shape, distance), distance, next:target.name};
+}
+
+function coordinatesAt(shape, distance) {
   let lo = 1, hi = shape.points.length - 1;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
@@ -85,11 +94,81 @@ function vehiclePosition(vehicle, shape, now) {
   const [a, b] = [shape.points[lo - 1], shape.points[lo]];
   const span = shape.distances[lo] - shape.distances[lo - 1];
   const f = span ? (distance - shape.distances[lo - 1]) / span : 0;
-  return {coordinates:[a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], next:target.name};
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+}
+
+function tramBody(features, vehicle, shape, distance) {
+  const meter = 1 / 111195;
+  for (const [index, car] of tramCars.entries()) {
+    const center = distance + car.offset * meter;
+    const back = coordinatesAt(shape, center - 2 * meter);
+    const front = coordinatesAt(shape, center + 2 * meter);
+    const lon = (front[0] + back[0]) / 2;
+    const lat = (front[1] + back[1]) / 2;
+    const longitudeScale = Math.cos(lat * Math.PI / 180);
+    const east = (front[0] - back[0]) * longitudeScale;
+    const north = front[1] - back[1];
+    const magnitude = Math.hypot(east, north);
+    if (!magnitude) continue;
+    const ex = east / magnitude, ny = north / magnitude;
+
+    function panel(length, width, end, side, base, height, color, bevel) {
+      const l = length / 2, w = width / 2;
+      const corners = [[-l + bevel,-w],[l - bevel,-w],[l,-w + bevel],[l,w - bevel],
+        [l - bevel,w],[-l + bevel,w],[-l,w - bevel],[-l,-w + bevel]];
+      const ring = corners.map(([along, across]) => [
+        lon + meter * ((along + end) * ex - (across + side) * ny) / longitudeScale,
+        lat + meter * ((along + end) * ny + (across + side) * ex)
+      ]);
+      ring.push(ring[0]);
+      features.push({type:'Feature', geometry:{type:'Polygon',coordinates:[ring]},
+        properties:{id:vehicle.id,base,height,color}});
+    }
+
+    panel(car.length, 2.48, 0, 0, 0.18, 0.72, '#772440', 0.47);
+    panel(car.length, 2.48, 0, 0, 0.72, 3.32, '#f4eaf0', 0.47);
+    for (const side of [-1.25, 1.25]) {
+      for (let i = -1; i <= 1; i++) {
+        panel(car.length / 4.0, 0.065, i * car.length / 3.5, side, 1.55, 2.78, '#273d57', 0.02);
+      }
+    }
+    if (index === 0 || index === tramCars.length - 1) {
+      panel(.09, 1.48, (index === 0 ? 1 : -1) * (car.length / 2 + .015), 0, 1.58, 2.82, '#273d57', .02);
+    }
+    panel(car.length * .91, 2.14, 0, 0, 3.32, 3.55, '#b8afbf', .39);
+    if (index === 2) {
+      panel(2.24, 1.1, 0, 0, 3.55, 3.82, '#514759', .13);
+    }
+  }
+}
+
+function tramIcon() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 48;
+  const ctx = canvas.getContext('2d');
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#fff';
+  ctx.beginPath();
+  ctx.moveTo(20, 7); ctx.lineTo(27, 2); ctx.lineTo(33, 7);
+  ctx.stroke();
+  ctx.fillStyle = colors.tram;
+  ctx.beginPath();
+  ctx.roundRect(8, 7, 32, 34, 8);
+  ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(14, 13, 20, 11);
+  for (const x of [17, 31]) {
+    ctx.beginPath(); ctx.arc(x, 32, 2, 0, 2 * Math.PI); ctx.fill();
+  }
+  return ctx.getImageData(0, 0, 48, 48);
 }
 
 function animateVehicles() {
   const visible = [];
+  const trams = [];
+  const zoom = map.getZoom();
+  const viewport = map.getBounds();
   if (live) {
     const now = live.now + (performance.now() - live.received) / 1000;
     for (const vehicle of live.vehicles) {
@@ -106,19 +185,28 @@ function animateVehicles() {
         caption.textContent = labels[mode] + ' ' + vehicle.line + ' · '
           + vehicle.destination + ' · prochain arrêt : ' + position.next;
         if (following) {
-          map.easeTo({center:position.coordinates,zoom:Math.max(15,map.getZoom()),duration:230});
+          map.easeTo({center:position.coordinates,
+            zoom:Math.max(mode === 'tram' ? 17 : 15, zoom),
+            pitch:mode === 'tram' ? Math.max(map.getPitch(), 52) : map.getPitch(),duration:230});
         }
       }
-      visible.push(point(position.coordinates, {id:vehicle.id,color:colors[mode],
+      visible.push(point(position.coordinates, {id:vehicle.id,color:colors[mode],mode,
         label:modeAbbrev[mode] + ' ' + vehicle.line, selected:isSelected}));
+      if (mode === 'tram' && zoom >= tramDetailZoom - .5 && viewport.contains(position.coordinates)) {
+        tramBody(trams, vehicle, shape, position.distance);
+      }
     }
     const age = Math.max(0, Math.floor((now - live.updatedAt) / 60));
     vehicleStatus.textContent = live.updatedAt
       ? (age > 7 ? 'Prévisions trop anciennes · suivi suspendu' : visible.length + ' véhicules animés · PRIM il y a ' + age + ' min')
       : 'En attente d’une capture PRIM.';
-    if (!live.updatedAt || age > 7) visible.length = 0;
+    if (!live.updatedAt || age > 7) {
+      visible.length = 0;
+      trams.length = 0;
+    }
   }
   map.getSource('vehicles').setData(collection(visible));
+  map.getSource('tram-bodies').setData(collection(trams));
   setTimeout(animateVehicles, 250);
 }
 
@@ -264,10 +352,19 @@ map.on('load', () => {
     'circle-radius':['interpolate',['linear'],['zoom'],10,2,15,7],
     'circle-color':['get','color'],'circle-stroke-width':1,'circle-stroke-color':'white'}});
   map.addSource('vehicles',{type:'geojson',data:empty});
-  map.addLayer({id:'vehicles',type:'circle',source:'vehicles',paint:{
+  map.addLayer({id:'vehicles',type:'circle',source:'vehicles',filter:['!=',['get','mode'],'tram'],paint:{
     'circle-radius':['interpolate',['linear'],['zoom'],10,3,16,8],
     'circle-color':['get','color'],'circle-stroke-width':['case',['get','selected'],3,1.4],
     'circle-stroke-color':['case',['get','selected'],'#172942','white']}});
+  map.addImage('tram-compact', tramIcon(), {pixelRatio:2});
+  map.addLayer({id:'tram-icons',type:'symbol',source:'vehicles',maxzoom:tramDetailZoom,
+    filter:['==',['get','mode'],'tram'],layout:{
+      'icon-image':'tram-compact','icon-size':['interpolate',['linear'],['zoom'],10,.55,16,1],
+      'icon-allow-overlap':true,'icon-ignore-placement':true}});
+  map.addSource('tram-bodies',{type:'geojson',data:empty});
+  map.addLayer({id:'tram-models',type:'fill-extrusion',source:'tram-bodies',minzoom:tramDetailZoom,paint:{
+    'fill-extrusion-color':['get','color'],'fill-extrusion-height':['get','height'],
+    'fill-extrusion-base':['get','base'],'fill-extrusion-vertical-gradient':false}});
   map.addLayer({id:'vehicle-labels',type:'symbol',source:'vehicles',minzoom:13.5,layout:{
     'text-field':['get','label'],'text-size':12,'text-variable-anchor':['top','bottom','right','left'],
     'text-radial-offset':0.7,'text-padding':1,'symbol-sort-key':['case',['get','selected'],0,1]
@@ -285,9 +382,11 @@ map.on('load', () => {
     showAlerts(vehicle);
   }
   map.on('click','vehicles',selectVehicle);
+  map.on('click','tram-icons',selectVehicle);
+  map.on('click','tram-models',selectVehicle);
   map.on('click','vehicle-labels',selectVehicle);
   map.on('click','departures',event => {
-    if (map.queryRenderedFeatures(event.point,{layers:['vehicles','vehicle-labels']}).length) return;
+    if (map.queryRenderedFeatures(event.point,{layers:['vehicles','tram-icons','tram-models','vehicle-labels']}).length) return;
     selectedVehicle = undefined;
     setFollow(false);
     map.getSource('selected-line').setData(empty);
