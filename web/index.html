@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>T6 · Grand Paris</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px system-ui;color:#192637;background:#edf2f2}#map{position:fixed;inset:0}.panel{position:absolute;top:18px;left:18px;width:min(350px,calc(100% - 86px));background:#fff;padding:19px;border-radius:16px;box-shadow:0 6px 28px #17263630;max-height:85vh;overflow:auto}h1{font-size:23px;margin:0}h2{font-size:15px;margin:18px 0 6px}p{margin:7px 0}#status{color:#40556a;font-size:13px}.line{background:#622d94;color:#fff;padding:3px 8px;border-radius:6px;margin-right:6px}.live{color:#622d94}.schedule{color:#40556a}button{background:#f2ecf6;border:0;border-radius:7px;color:#461e67;padding:8px 11px;font:inherit;cursor:pointer}ul{padding-left:19px}small{display:block;color:#40556a;margin-top:12px}
+</style>
+</head>
+<body>
+<div id="map" aria-label="Carte du tram T6"></div>
+<section class="panel">
+<h1><span class="line">T6</span> Grand Paris</h1>
+<p>Châtillon–Montrouge · Viroflay</p>
+<p id="status" role="status">Chargement du réseau…</p>
+<button id="fit" type="button">Voir toute la ligne</button>
+<h2>Véhicules</h2>
+<p><span class="live">● Position estimée</span> · <span class="schedule">● Horaire théorique</span></p>
+<p id="selection">Clique sur un tram ou un arrêt.</p>
+<h2>Info trafic</h2>
+<ul id="alerts"><li>Chargement…</li></ul>
+<button id="summary" type="button">Résumer avec Mistral</button>
+<p id="answer" role="status"></p>
+<small>Horaires et prévisions · Île-de-France Mobilités</small>
+</section>
+<script>
+const statusText = document.querySelector('#status');
+const selection = document.querySelector('#selection');
+const alertList = document.querySelector('#alerts');
+const collection = features => ({ type: 'FeatureCollection', features });
+const feature = (type, coordinates, properties = {}) => ({type:'Feature', geometry:{type,coordinates}, properties});
+const map = new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/bright',center:[2.24,48.79],zoom:12.8,pitch:55,bearing:-18});
+map.addControl(new maplibregl.NavigationControl(), 'top-right');
+let network, snapshot, received = 0, selectedId, bounds;
+const displayed = new Map();
+
+async function read(path) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error('Données indisponibles');
+  return response.json();
+}
+
+async function refresh() {
+  try {
+    snapshot = await read('/api/live');
+    received = performance.now();
+    const count = snapshot.vehicles.filter(tram => tram.source === 'estimated').length;
+    statusText.textContent = snapshot.realtimeAvailable
+      ? 'PRIM connecté · ' + count + ' courses recalées'
+      : 'PRIM indisponible · horaires ou dernières prévisions';
+    alertList.replaceChildren();
+    const alerts = snapshot.alerts.length ? snapshot.alerts : [
+      snapshot.alertsAvailable ? 'Aucun message actif publié pour le T6.' : 'Flux Info Trafic indisponible.'
+    ];
+    if (!snapshot.alertsAvailable && snapshot.alerts.length) alerts.unshift('Derniers messages reçus.');
+    for (const message of alerts) {
+      const row = document.createElement('li');
+      row.textContent = message;
+      alertList.append(row);
+    }
+  } catch {
+    statusText.textContent = 'Synchronisation indisponible. Nouvelle tentative automatique.';
+  }
+}
+
+function tramPosition(tram, now) {
+  const calls = tram.calls;
+  if (now < calls[0].arrival || now > calls.at(-1).departure) return;
+  const next = calls.findIndex(call => now <= call.departure);
+  const target = calls[next];
+  const previous = calls[next - 1];
+  let progress = target.point;
+  if (previous && now < target.arrival) {
+    const fraction = Math.max(0, Math.min(1, (now - previous.departure) / Math.max(1, target.arrival - previous.departure)));
+    progress = previous.point + (target.point - previous.point) * fraction;
+  }
+  progress = Math.max(displayed.get(tram.id) ?? 0, progress);
+  displayed.set(tram.id, progress);
+  const points = network.shapes[tram.shape];
+  const a = points[Math.floor(progress)], b = points[Math.ceil(progress)];
+  const fraction = progress % 1;
+  return { coordinates: [a[0] + (b[0] - a[0]) * fraction, a[1] + (b[1] - a[1]) * fraction], next: target.name };
+}
+
+function animate() {
+  if (snapshot) {
+    const now = snapshot.now + (performance.now() - received) / 1000;
+    const features = [];
+    const active = new Set();
+    for (const tram of snapshot.vehicles) {
+      const position = tramPosition(tram, now);
+      if (!position) continue;
+      active.add(tram.id);
+      if (tram.id === selectedId) selection.textContent = tram.destination + ' · prochain arrêt : ' + position.next
+        + ' · ' + (tram.source === 'estimated' ? 'position estimée' : 'horaire théorique');
+      features.push(feature('Point', position.coordinates, {id:tram.id, source:tram.source}));
+    }
+    for (const id of displayed.keys()) if (!active.has(id)) displayed.delete(id);
+    map.getSource('trams').setData(collection(features));
+  }
+  setTimeout(animate, 100);
+}
+
+document.querySelector('#summary').onclick = async event => {
+  const button = event.currentTarget;
+  const answer = document.querySelector('#answer');
+  button.disabled = true;
+  answer.textContent = 'Résumé en cours…';
+  try {
+    const response = await fetch('/api/summary', {method:'POST'});
+    if (!response.ok) throw new Error();
+    answer.textContent = (await response.json()).summary;
+  } catch {
+    answer.textContent = 'Le résumé est indisponible. Les messages officiels restent affichés ci-dessus.';
+  } finally {
+    button.disabled = false;
+  }
+};
+
+map.on('load', async () => {
+  try {
+    network = await read('/api/network');
+    const paths = Object.values(network.shapes).filter(points => points.length > 1);
+    bounds = new maplibregl.LngLatBounds();
+    for (const path of paths) for (const point of path) bounds.extend(point);
+    if (!map.getStyle().layers.some(layer => layer.type === 'fill-extrusion')) {
+      const building = map.getStyle().layers.find(layer => layer['source-layer'] === 'building');
+      if (building) map.addLayer({id:'volumes',type:'fill-extrusion',source:building.source,'source-layer':'building',minzoom:13,
+        paint:{'fill-extrusion-color':'#c6c1ba','fill-extrusion-height':['coalesce',['get','render_height'],6],
+          'fill-extrusion-base':['coalesce',['get','render_min_height'],0],'fill-extrusion-opacity':0.66}});
+    }
+    map.addSource('T6', {type:'geojson',data:collection(paths.map(path => feature('LineString', path)))});
+    map.addLayer({id:'T6',type:'line',source:'T6',paint:{'line-color':'#622d94','line-width':5,'line-opacity':0.82}});
+    map.addSource('stops', {type:'geojson',data:collection(network.stops.map(stop => feature('Point',stop.coordinates,{name:stop.name})))});
+    map.addLayer({id:'stops',type:'circle',source:'stops',paint:{'circle-radius':4,'circle-color':'#fff','circle-stroke-width':2,'circle-stroke-color':'#622d94'}});
+    map.addSource('trams',{type:'geojson',data:collection([])});
+    map.addLayer({id:'trams',type:'circle',source:'trams',paint:{'circle-radius':8,'circle-color':['match',['get','source'],'estimated','#7a33b2','#40556a'],'circle-stroke-width':2,'circle-stroke-color':'#fff'}});
+    map.on('click','trams',event => { selectedId=event.features[0].properties.id; });
+    map.on('click','stops',event => {
+      if (map.queryRenderedFeatures(event.point,{layers:['trams']}).length) return;
+      selectedId=undefined;
+      selection.textContent=event.features[0].properties.name;
+    });
+    const fit = () => map.fitBounds(bounds,{padding:50,pitch:55,bearing:-18,maxZoom:14});
+    document.querySelector('#fit').onclick=fit;
+    fit();
+    refresh();
+    setInterval(refresh,30000);
+    animate();
+  } catch {
+    statusText.textContent = 'Le réseau T6 ne peut pas être chargé.';
+  }
+});
+</script>
+</body>
+</html>
