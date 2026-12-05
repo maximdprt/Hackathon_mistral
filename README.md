@@ -37,3 +37,15 @@ MISTRAL_API_KEY=ta_cle_ici
 ## Stack
 
 À définir.
+
+## Prototype du tram T6
+
+Avec Python 3.10+ et le ZIP GTFS IDFM dans `~/Downloads/IDFM-gtfs.zip` :
+
+```bash
+python3 app.py
+```
+
+Ouvrir [la carte locale](http://127.0.0.1:8765). Le premier démarrage lit le ZIP et prépare le réseau T6. Pour utiliser un autre emplacement, ajouter `GTFS_ZIP=/chemin/IDFM-gtfs.zip` au fichier `.env`. Le fond OpenFreeMap et les services PRIM et Mistral nécessitent Internet.
+
+Définir `PRIM_KEY` pour les prévisions et les alertes, puis `MISTRAL_API_KEY` pour le bouton de résumé. Les positions violettes sont estimées à partir des passages PRIM. Les positions grises suivent les horaires du ZIP. La carte ne couvre que le T6 dans cette version.
