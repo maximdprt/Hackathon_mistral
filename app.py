@@ -301,7 +301,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.partition("?")[0]
-        if path in {"/api/network", "/api/live"}:
+        if path == "/api/paris":
+            from import_clickhouse import ClickHouse, paris_departures
+            payload, healthy, _ = cached("Paris ClickHouse", 30, lambda: paris_departures(ClickHouse()))
+            if not healthy:
+                self.send_error(503, "Données Paris indisponibles")
+                return
+            self.reply(json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        elif path == "/paris":
+            self.reply((ROOT / "web/paris.html").read_bytes(), "text/html; charset=utf-8")
+        elif path in {"/api/network", "/api/live"}:
             if path == "/api/network":
                 _, _, stops, shapes, _, _ = NETWORK
                 payload = {"shapes": shapes, "stops": [{"id": key, "name": row["stop_name"],

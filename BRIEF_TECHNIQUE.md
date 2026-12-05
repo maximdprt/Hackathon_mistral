@@ -101,3 +101,9 @@ Décisions encore ouvertes : première ligne parisienne, deuxième ville, cadenc
 - L'application est locale et la couverture reste limitée au T6. Les étapes suivantes sont d'étendre le rapprochement à davantage de lignes, de fiabiliser la fraîcheur des alertes, puis d'ajouter la deuxième ville et le replay.
 
 Pour reproduire la démo, suivre le [README](README.md) et télécharger le [ZIP GTFS IDFM](https://eu.ftp.opendatasoft.com/stif/GTFS/IDFM-gtfs.zip). Chaque coéquipier utilise ses propres clés. Le dépôt contient le code et la documentation.
+
+## ClickHouse et vue Paris
+
+La base partagée `mobilite` contient le ZIP IDFM d’origine et ses 14 fichiers importés, soit 18 323 406 lignes au total pour le fichier vérifié. Chaque import est identifié par la somme SHA-256 de son archive. Les tables `gtfs_*` gardent les champs sources et leur numéro de ligne.
+
+Le collecteur global `import_clickhouse.py --watch-prim 180` archive les réponses PRIM et écrit les passages dans `prim_calls`. Le serveur publie une vue des départs à Paris et en proche couronne via `/paris`. Elle rapproche les références PRIM des arrêts et lignes du GTFS, y compris les zones d’arrêt ferroviaires `monomodalStopPlace`. Elle affiche les arrêts avec des prévisions, pas la position des véhicules. Le mouvement sur tracé reste validé sur le T6. Le collecteur doit être hébergé pour continuer au-delà d'une session locale.
