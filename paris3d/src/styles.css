@@ -307,3 +307,12 @@ input[type='range'] {
   }
   .maplibregl-ctrl-bottom-right { bottom: 70px; }
 }
+
+/* ---------- Transports en direct ---------- */
+.tr-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; margin: 6px 0 8px; }
+.tr-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin: 0 4px 0 2px; vertical-align: middle; }
+#tr-status { margin: 4px 0; font-weight: 600; }
+#tr-selection { margin: 4px 0 8px; line-height: 1.4; }
+.tr-alerts ul { margin: 4px 0 0; padding-left: 16px; max-height: 160px; overflow: auto; }
+.tr-alerts li { margin-bottom: 4px; line-height: 1.35; }
+#loader-progress { opacity: 0.75; letter-spacing: 0.04em; min-height: 1em; }

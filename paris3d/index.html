@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Paris 3D</title>
+    <title>Paris 3D · Transports en direct</title>
     <meta name="description" content="Paris en 3D : bâtiments BD TOPO extrudés à leur hauteur réelle, relief LiDAR, arbres et plan CAD." />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%230d1220%27/%3E%3Cpath d=%27M16 4 L19 28 H13 Z%27 fill=%27%23ffc14d%27/%3E%3Crect x=%2711%27 y=%2718%27 width=%2710%27 height=%272%27 fill=%27%23ffc14d%27/%3E%3C/svg%3E" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -13,7 +13,7 @@
   <body>
     <div id="map"></div>
 
-    <div id="loader"><div class="spinner"></div><span>Chargement de Paris…</span></div>
+    <div id="loader"><div class="spinner"></div><span id="loader-text">Chargement de Paris, des transports et des modèles 3D…</span><span id="loader-progress" class="mono small"></span></div>
 
     <aside id="panel">
       <header>
@@ -35,6 +35,18 @@
             <label class="check"><input id="live" type="checkbox" checked /> Temps réel</label>
             <span id="sun-info" class="mono muted"></span>
           </div>
+        </section>
+
+        <section id="transport">
+          <div class="row between">
+            <span class="label">Transports en direct</span>
+            <span id="tr-count" class="mono small muted"></span>
+          </div>
+          <div id="tr-modes" class="tr-modes"></div>
+          <p id="tr-status" class="small">Chargement des véhicules…</p>
+          <p id="tr-selection" class="small muted">Clique sur une rame ou un bus pour le suivre.</p>
+          <button id="tr-follow" class="action" hidden>Suivre ce véhicule</button>
+          <div id="tr-alerts" class="small tr-alerts"></div>
         </section>
 
         <section>
@@ -91,6 +103,7 @@
           <span class="label">Paris</span>
           <div id="places" class="chips"></div>
           <div class="row gap">
+            <button id="free-view" class="action" hidden>⤢ Vue libre</button>
             <button id="tour" class="action">▶ Visite guidée</button>
             <button id="orbit" class="action">⟳ Orbite</button>
           </div>
