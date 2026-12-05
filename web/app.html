@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Paris en lignes · Trajet intelligent</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl/dist/maplibre-gl.js"></script>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;font:15px Inter,system-ui,sans-serif;color:#2b1a12;background:#fffaf4}
+#map{position:fixed;inset:0 380px 0 0}
+#filters{position:fixed;top:12px;left:12px;right:392px;z-index:3;display:flex;gap:6px;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}
+.chip{flex:none;min-height:44px;padding:0 14px;border-radius:22px;border:1px solid #e3cbb8;background:#fff;font:600 14px inherit;cursor:pointer;box-shadow:0 2px 8px #0001}
+.chip[aria-pressed=false]{opacity:.45}.chip i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+#toggle3d{position:fixed;right:392px;bottom:30px;z-index:3;min-width:56px;min-height:56px;border-radius:50%;border:0;background:#ae4216;color:#fff;font:700 16px inherit;box-shadow:0 4px 14px #0003;cursor:pointer}
+#hourbar{position:fixed;left:12px;bottom:30px;z-index:3;background:#fff;border-radius:14px;padding:8px 12px;box-shadow:0 2px 10px #0002;font-size:13px}
+#hourbar button{min-height:36px;border:1px solid #e3cbb8;background:#fff;border-radius:10px;padding:0 10px;margin-left:4px;cursor:pointer}#hourbar button[aria-pressed=true]{background:#ae4216;color:#fff}
+#chat{position:fixed;top:0;right:0;bottom:0;width:380px;background:#fffaf4;border-left:1px solid #ecd6c4;display:flex;flex-direction:column;z-index:4}
+#chat header{background:#56260f;color:#fff;padding:16px 18px}#chat header h1{margin:0;font-size:22px;letter-spacing:-.03em}#chat header p{margin:4px 0 0;color:#fbd9bf;font-size:13px}
+#handle{display:none}
+#log{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:10px}
+.msg{padding:10px 13px;border-radius:14px;line-height:1.45;max-width:92%;white-space:pre-wrap}.msg.user{align-self:flex-end;background:#ffe5d0}.msg.bot{background:#fff;border:1px solid #f0dccc}
+.opt{background:#fff;border:2px solid #f0dccc;border-radius:14px;padding:10px 12px;cursor:pointer}.opt.sel{border-color:#ae4216;box-shadow:0 0 0 3px #ae421622}
+.opt h3{margin:0 0 4px;font-size:15px}.opt .lines span{display:inline-block;color:#fff;font:700 12px inherit;border-radius:6px;padding:2px 6px;margin-right:4px}
+.badge{display:inline-block;border-radius:8px;padding:1px 7px;font-size:12px;font-weight:700;color:#fff}.g{background:#2e9d5b}.o{background:#e08a1e}.r{background:#c8372d}
+.actions{display:flex;gap:8px}.actions button{flex:1;min-height:48px;border:0;border-radius:12px;font:700 15px inherit;cursor:pointer}.ok{background:#2e9d5b;color:#fff}.ko{background:#eee}
+form{display:flex;gap:8px;padding:12px;padding-bottom:max(12px,env(safe-area-inset-bottom));border-top:1px solid #ecd6c4;background:#fff}
+#q{flex:1;min-height:48px;font-size:16px;border:1px solid #e3cbb8;border-radius:14px;padding:0 12px}#send{min-width:56px;min-height:48px;border:0;border-radius:14px;background:#ae4216;color:#fff;font:700 16px inherit}
+.note{font-size:12px;color:#7a5642}
+#ride{position:fixed;inset:0;z-index:20;background:#000;display:none}#ride.on{display:block}#ride iframe{width:100%;height:100%;border:0}
+#close{position:absolute;top:max(12px,env(safe-area-inset-top));left:12px;z-index:21;min-height:44px;padding:0 16px;border-radius:22px;border:0;background:#fff;font:700 15px inherit;cursor:pointer}
+.maplibregl-popup-content{border-radius:12px;font:14px Inter,system-ui,sans-serif}
+@media(max-width:767px){
+ #map{inset:0}#filters{right:12px;top:max(10px,env(safe-area-inset-top))}
+ #toggle3d{right:14px;bottom:calc(84px + env(safe-area-inset-bottom))}#hourbar{bottom:calc(84px + env(safe-area-inset-bottom));left:10px}
+ #chat{top:auto;left:0;width:auto;height:72px;border-left:0;border-radius:18px 18px 0 0;box-shadow:0 -6px 24px #0002;transition:height .25s}
+ #chat.open{height:60dvh}#chat header{display:none}#handle{display:block;width:44px;height:5px;border-radius:3px;background:#d8b9a3;margin:8px auto 0;cursor:grab;flex:none}
+ #chat:not(.open) #log{display:none}#chat:not(.open) form{border-top:0}
+}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="filters"></div>
+<div id="hourbar">Affluence prévue <button data-h="8">8h</button><button data-h="13">13h</button><button data-h="18">18h</button></div>
+<button id="toggle3d" aria-pressed="false">3D</button>
+<section id="chat" aria-label="Assistant trajet">
+  <div id="handle" aria-hidden="true"></div>
+  <header><h1>Trajet intelligent</h1><p>Prévoir, puis prescrire · Mistral Large 4 + prévisions par segment</p></header>
+  <div id="log" role="log" aria-live="polite">
+    <div class="msg bot">Où veux-tu aller ? Exemple : « De Gare de l'Est à La Défense vers 18h, le plus fiable possible ».</div>
+  </div>
+  <form id="f"><input id="q" placeholder="Où veux-tu aller ?" autocomplete="off" aria-label="Ta demande"><button id="send">➤</button></form>
+</section>
+<div id="ride"><button id="close">✕ Retour carte</button><iframe id="rideframe" title="Vue immersive" src="about:blank"></iframe></div>
+<script>
+const $=s=>document.querySelector(s);
+const OFFICIAL={'1':'#FFCD00','3':'#837902','4':'#CF009E','5':'#FF7E2E','6':'#6ECA97','7':'#FA9ABA','13':'#6EC4E8','14':'#62259D','A':'#E3051C','B':'#5291CE'};
+const MODES={metro:'Métro',rail:'RER',tram:'Tram',bus:'Bus'};
+const hidden=new Set(['bus']);let hiddenLines=new Set(),network=null,stationsData=null,hour=new Date().getHours(),plan=null,selected=null;
+const map=new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/positron',center:[2.3488,48.8534],zoom:12});
+map.addControl(new maplibregl.NavigationControl(),'top-right');
+map.addControl(new maplibregl.GeolocateControl({positionOptions:{enableHighAccuracy:true},trackUserLocation:true}),'top-right');
+const empty={type:'FeatureCollection',features:[]};
+const crowdBadge=v=>v==null?'':`<span class="badge ${v<.5?'g':v<.75?'o':'r'}">${v<.5?'Fluide':v<.75?'Chargé':'Saturé'} · ${Math.round(v*100)} %</span>`;
+function lineFilter(){
+  const f=['all',['!',['in',['get','mode'],['literal',[...hidden]]]]];
+  if(hiddenLines.size) f.push(['!',['in',['get','line'],['literal',[...hiddenLines]]]]);
+  for(const id of ['net-casing','net']) if(map.getLayer(id)) map.setFilter(id,f);
+}
+function buildFilters(){
+  const bar=$('#filters');bar.replaceChildren();
+  for(const [m,label] of Object.entries(MODES)){
+    const b=document.createElement('button');b.className='chip';b.textContent=label;b.setAttribute('aria-pressed',String(!hidden.has(m)));
+    b.onclick=()=>{hidden.has(m)?hidden.delete(m):hidden.add(m);b.setAttribute('aria-pressed',String(!hidden.has(m)));lineFilter();};bar.append(b);
+  }
+  for(const [l,c] of Object.entries(OFFICIAL)){
+    const b=document.createElement('button');b.className='chip';b.innerHTML=`<i style="background:${c}"></i>${/^[AB]$/.test(l)?'RER ':'M'}${l}`;
+    b.setAttribute('aria-pressed','true');b.onclick=()=>{hiddenLines.has(l)?hiddenLines.delete(l):hiddenLines.add(l);b.setAttribute('aria-pressed',String(!hiddenLines.has(l)));lineFilter();};bar.append(b);
+  }
+}
+async function loadStations(){
+  stationsData=await (await fetch('/api/trip/stations?hour='+hour)).json();
+  const fc={...stationsData,features:stationsData.features.map(f=>({...f,properties:{...f.properties,crowd:stationsData.crowd[f.properties.id],transfer:f.properties.lines.length>1}}))};
+  map.getSource('stations')?.setData(fc);
+  const byId=Object.fromEntries(stationsData.features.map(f=>[f.properties.id,f.geometry.coordinates]));
+  map.getSource('heat')?.setData({type:'FeatureCollection',features:stationsData.segments.map(s=>({type:'Feature',geometry:{type:'LineString',coordinates:[byId[s.from],byId[s.to]]},properties:{occ:s.occupancy}}))});
+  document.querySelectorAll('#hourbar button').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.h===hour)));
+}
+map.on('load',async()=>{
+  map.addSource('net',{type:'geojson',data:empty});
+  map.addLayer({id:'net-casing',type:'line',source:'net',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#fff','line-width':6}});
+  map.addLayer({id:'net',type:'line',source:'net',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':['get','color'],'line-width':4,'line-opacity':1}});
+  map.addSource('heat',{type:'geojson',data:empty});
+  map.addLayer({id:'heat',type:'line',source:'heat',layout:{'line-cap':'round'},paint:{'line-width':10,'line-opacity':.55,'line-color':['interpolate',['linear'],['get','occ'],.3,'#2e9d5b',.6,'#e08a1e',.9,'#c8372d']}});
+  map.addSource('route',{type:'geojson',data:empty});
+  map.addLayer({id:'route-casing',type:'line',source:'route',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#fff','line-width':12}});
+  map.addLayer({id:'route',type:'line',source:'route',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':['get','color'],'line-width':8}});
+  map.addSource('stations',{type:'geojson',data:empty});
+  map.addLayer({id:'stations',type:'circle',source:'stations',paint:{'circle-color':'#fff','circle-stroke-color':'#111','circle-stroke-width':2,'circle-radius':['case',['get','transfer'],8,5]}});
+  map.addLayer({id:'station-names',type:'symbol',source:'stations',minzoom:13,layout:{'text-field':['get','name'],'text-font':['Noto Sans Regular'],'text-size':13,'text-offset':[0,1.3]},paint:{'text-halo-color':'#fff','text-halo-width':2}});
+  map.addSource('dot',{type:'geojson',data:empty});
+  map.addLayer({id:'dot',type:'circle',source:'dot',paint:{'circle-radius':9,'circle-color':'#1f6feb','circle-stroke-color':'#fff','circle-stroke-width':3}});
+  buildFilters();
+  fetch('/api/paris/network').then(r=>r.json()).then(d=>{network={...d,features:d.features.map(f=>({...f,properties:{...f.properties,color:OFFICIAL[f.properties.line]&&f.properties.mode!=='bus'?OFFICIAL[f.properties.line]:f.properties.color}}))};map.getSource('net').setData(network);lineFilter();}).catch(()=>{});
+  await loadStations();
+  map.on('click','stations',e=>{
+    const p=e.features[0].properties,lines=JSON.parse(p.lines);
+    new maplibregl.Popup().setLngLat(e.lngLat).setHTML(`<b>${p.name}</b><br>${lines.join(' · ')}<br>Affluence prévue à ${hour}h : ${crowdBadge(p.crowd)}<br><span class="note">${stationsData.model}</span>`).addTo(map);
+  });
+});
+document.querySelectorAll('#hourbar button').forEach(b=>b.onclick=()=>{hour=+b.dataset.h;loadStations();});
+// ---- 3D
+$('#toggle3d').onclick=()=>{
+  const on=$('#toggle3d').getAttribute('aria-pressed')!=='true';$('#toggle3d').setAttribute('aria-pressed',String(on));$('#toggle3d').textContent=on?'2D':'3D';
+  if(!map.getLayer('b3d')){
+    const src=Object.keys(map.getStyle().sources).find(k=>map.getStyle().sources[k].type==='vector');
+    map.addLayer({id:'b3d',type:'fill-extrusion',source:src,'source-layer':'building',minzoom:13,paint:{'fill-extrusion-color':'#d6dbe3','fill-extrusion-height':['coalesce',['get','render_height'],10],'fill-extrusion-base':['coalesce',['get','render_min_height'],0],'fill-extrusion-opacity':.85}},'net-casing');
+  }
+  map.setLayoutProperty('b3d','visibility',on?'visible':'none');
+  map.easeTo(on?{pitch:60,bearing:-20,duration:1200}:{pitch:0,bearing:0,duration:1200});
+};
+// ---- chat
+const log=$('#log');
+function say(cls,html){const d=document.createElement('div');d.className='msg '+cls;d.innerHTML=html;log.append(d);d.scrollIntoView({block:'end'});return d;}
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function showRoute(o){
+  map.getSource('route').setData({type:'FeatureCollection',features:o.segments.map(s=>({type:'Feature',geometry:{type:'LineString',coordinates:s.coords},properties:{color:s.color}}))});
+  map.setPaintProperty('net','line-opacity',.25);
+  const b=new maplibregl.LngLatBounds();o.segments.forEach(s=>s.coords.forEach(c=>b.extend(c)));
+  map.fitBounds(b,{padding:{top:80,bottom:innerWidth<768?260:80,left:60,right:60},duration:900});
+  animateDot(o);
+}
+let dotTimer=null;
+function animateDot(o){
+  cancelAnimationFrame(dotTimer);const pts=o.segments.flatMap((s,i)=>i?[s.coords[1]]:s.coords);const t0=performance.now();
+  const step=t=>{const u=((t-t0)/6000)%1,f=u*(pts.length-1),i=Math.min(pts.length-2,Math.floor(f)),k=f-i;
+    const p=[pts[i][0]+(pts[i+1][0]-pts[i][0])*k,pts[i][1]+(pts[i+1][1]-pts[i][1])*k];
+    map.getSource('dot').setData({type:'Feature',geometry:{type:'Point',coordinates:p}});
+    if(window.following) map.easeTo({center:p,pitch:65,duration:0});
+    dotTimer=requestAnimationFrame(step);};dotTimer=requestAnimationFrame(step);
+}
+function renderPlan(r){
+  if(r.error){say('bot',esc(r.error));return;}
+  plan=r;selected=r.recommended;
+  say('bot',`${esc(r.params.origin_name)} → ${esc(r.params.destination_name)} · départ ${String(Math.floor(r.params.hour)).padStart(2,'0')}h${String(Math.round(r.params.hour%1*60)).padStart(2,'0')} · profil « ${esc(r.params.preference)} »<br><span class="note">Paramètres : ${esc(r.parser)} · prévisions : ${esc(r.forecast_model)}</span>`);
+  const box=say('bot','');box.style.background='transparent';box.style.border='0';box.style.padding='0';box.style.display='grid';box.style.gap='8px';box.style.maxWidth='100%';
+  r.options.forEach((o,i)=>{
+    const c=document.createElement('div');c.className='opt'+(i===selected?' sel':'');c.tabIndex=0;
+    c.innerHTML=`<h3>${i===r.recommended?'⭐ Recommandé · ':''}${esc(o.label)}</h3><div class="lines">${o.lines.map(l=>`<span style="background:${(r.options[i].segments.find(s=>s.line===l)||{}).color}">${esc(l)}</span>`).join('')}</div>
+      Arrivée prévue <b>${o.arrival_q50}</b> · au pire ${o.arrival_q90} (q90)<br>${o.transfers} correspondance(s) · affluence ${crowdBadge(o.occupancy)}`;
+    c.onclick=()=>{selected=i;box.querySelectorAll('.opt').forEach((e,j)=>e.classList.toggle('sel',j===i));showRoute(o);};
+    box.append(c);
+  });
+  say('bot',esc(r.justification));
+  const v=say('bot','<b>Valider ce trajet ?</b> Rien ne démarre sans ton accord.<div class="actions" style="margin-top:8px"><button class="ok">✅ Valider et embarquer</button><button class="ko">❌ Refuser</button></div>');
+  v.querySelector('.ok').onclick=()=>approve(true,v);v.querySelector('.ko').onclick=()=>approve(false,v);
+  showRoute(r.options[selected]);
+}
+async function approve(yes,card){
+  card.querySelectorAll('button').forEach(b=>b.disabled=true);
+  let res;try{res=await (await fetch('/api/trip/approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:plan.approval_token,option:selected,approved:yes})})).json();}catch{res={error:'Serveur indisponible'};}
+  if(res.error){say('bot',esc(res.error));return;}
+  if(!yes){say('bot','Trajet refusé. Rien n\'a été lancé.');return;}
+  say('bot','Trajet validé. Embarquement…');
+  const frame=$('#rideframe');$('#ride').classList.add('on');
+  const send=()=>frame.contentWindow.postMessage({type:'board',route:res.route,ride_token:res.ride_token},'*');
+  if(frame.src.endsWith('/trajet_immersif.html')) send(); else {frame.onload=send;frame.src='/trajet_immersif.html';}
+}
+$('#close').onclick=()=>$('#ride').classList.remove('on');
+$('#f').onsubmit=async e=>{
+  e.preventDefault();const text=$('#q').value.trim();if(!text)return;$('#q').value='';$('#chat').classList.add('open');
+  say('user',esc(text));const wait=say('bot','Prévisions et recherche d\'itinéraire…');
+  try{const r=await (await fetch('/api/trip/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text})})).json();wait.remove();renderPlan(r);}
+  catch{wait.textContent='Assistant indisponible, réessaie.';}
+};
+// bottom sheet mobile
+let y0=null;$('#handle').onpointerdown=e=>{y0=e.clientY;};addEventListener('pointerup',e=>{if(y0==null)return;const dy=e.clientY-y0;y0=null;$('#chat').classList.toggle('open',Math.abs(dy)<8?!$('#chat').classList.contains('open'):dy<0);});
+$('#q').onfocus=()=>$('#chat').classList.add('open');
+</script>
+</body>
+</html>
