@@ -86,6 +86,6 @@ GROUP BY mode
 ORDER BY mode;
 ```
 
-La carte locale reste sur le T6. La collecte globale alimente ClickHouse indépendamment de ce prototype. Le flux PRIM contient des prévisions de passage. La généralisation de l'animation exige de rattacher ces prévisions aux courses de chaque ligne et d'interpoler leur position sur les tracés.
+La vue Paris rattache le flux PRIM global aux courses GTFS de chaque ligne et anime les positions estimées sur les tracés. La première préparation de l’état des véhicules peut prendre une vingtaine de secondes.
 
-Ouvrir [la vue Paris](http://127.0.0.1:8765/paris) pour afficher les points d’arrêt avec des passages prévus dans l’heure sur Paris et sa proche couronne. Cette vue lit la dernière capture complète dans ClickHouse et permet de filtrer par mode. Elle localise les arrêts. Le suivi des trams en mouvement reste disponible sur la carte T6.
+Ouvrir [la vue Paris](http://127.0.0.1:8765/paris) pour afficher les points d’arrêt avec des passages prévus dans l’heure sur Paris et sa proche couronne. Cette vue lit la dernière capture complète dans ClickHouse et permet de filtrer par mode. Elle affiche les véhicules dont la course a été rapprochée et anime leurs positions estimées sur les tracés GTFS. Un clic montre le trajet et les alertes officielles de la ligne. Cocher « Afficher les arrêts » pour consulter les prochains passages.
