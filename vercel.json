@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "",
+  "outputDirectory": "web",
+  "functions": {
+    "api/network.py": { "includeFiles": "web/paris-network.json.gz" }
+  },
+  "rewrites": [
+    { "source": "/api/trip/plan", "destination": "/api/trip_plan" },
+    { "source": "/api/trip/approve", "destination": "/api/trip_approve" },
+    { "source": "/api/trip/stations", "destination": "/api/trip_stations" },
+    { "source": "/api/paris/network", "destination": "/api/network" },
+    { "source": "/", "destination": "/app.html" }
+  ]
+}
