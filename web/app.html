@@ -37,6 +37,20 @@ form{display:flex;gap:8px;padding:12px;padding-bottom:max(12px,env(safe-area-ins
  #chat.open{height:60dvh}#chat header{display:none}#handle{display:block;width:44px;height:5px;border-radius:3px;background:#d8b9a3;margin:8px auto 0;cursor:grab;flex:none}
  #chat:not(.open) #log{display:none}#chat:not(.open) form{border-top:0}
 }
+/* ---- Assistant trajet (thème sombre) ---- */
+#chat{width:400px;background:#11151b;border-left:1px solid #232a33;color:#e8edf2;font:13.5px -apple-system,'Segoe UI',Inter,sans-serif}
+#chat header{background:#0a0c10;border-bottom:1px solid #232a33;padding:14px 16px}#chat header h1{font-size:17px;color:#e8edf2}#chat header p{color:#8b96a3;font-size:12.5px}
+#log{background:#11151b}.msg{border-radius:12px;font-size:13.5px;line-height:1.45}.msg.user{background:#3e8bff;color:#fff;border-bottom-right-radius:4px}
+.msg.bot{background:#1a2029;border:0;color:#e8edf2;border-bottom-left-radius:4px}.msg b{color:#fff}.note{color:#8b96a3}
+.opt{background:#1a2029;border:1px solid #232a33;color:#e8edf2;border-radius:12px}.opt.sel{border-color:#3e8bff;box-shadow:0 0 0 2px #3e8bff44}
+.opt h3{font-size:14px;color:#e8edf2;display:flex;justify-content:space-between;gap:6px}.tag{background:#2ecc71;color:#06210f;border-radius:8px;padding:1px 7px;font-size:11.5px;font-weight:800;white-space:nowrap}
+.lb{color:#8b96a3;font-size:12.5px;margin:3px 0 6px}.lines{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.lines .sep{color:#8b96a3}
+.actions button{min-height:46px}.ok{background:#2ecc71;color:#06210f}.ko{background:#232a33;color:#e8edf2}.actions button:disabled{opacity:.45;cursor:default}
+#sugg{display:flex;gap:6px;overflow-x:auto;padding:8px 12px 0;background:#11151b;scrollbar-width:none}#sugg button{flex:none;min-height:36px;border:1px solid #232a33;background:#1a2029;color:#c9d3de;border-radius:18px;padding:0 12px;font:12.5px inherit;cursor:pointer}
+form{background:#11151b;border-top:0}#q{background:#0a0c10;border:1px solid #232a33;color:#e8edf2;border-radius:22px;padding:0 16px}#send{background:#3e8bff;border-radius:22px;min-width:84px;font-size:14px}
+.dots span{display:inline-block;width:6px;height:6px;margin:0 2px;border-radius:50%;background:#8b96a3;animation:bl 1s infinite}.dots span:nth-child(2){animation-delay:.15s}.dots span:nth-child(3){animation-delay:.3s}
+@keyframes bl{0%,80%,100%{opacity:.25}40%{opacity:1}}
+@media(max-width:767px){#chat{width:auto}#chat.open{height:62dvh}#handle{background:#3a4553}#chat:not(.open) #sugg{display:none}}
 </style>
 </head>
 <body>
@@ -46,11 +60,12 @@ form{display:flex;gap:8px;padding:12px;padding-bottom:max(12px,env(safe-area-ins
 <button id="toggle3d" aria-pressed="false">3D</button>
 <section id="chat" aria-label="Assistant trajet">
   <div id="handle" aria-hidden="true"></div>
-  <header><h1>Trajet intelligent</h1><p>Prévoir, puis prescrire · Mistral Large 4 + prévisions par segment</p></header>
+  <header><h1>Assistant trajet</h1><p>Prévoir, puis prescrire · Mistral Large 4 lit ta demande, l’algorithme choisit le trajet</p></header>
   <div id="log" role="log" aria-live="polite">
-    <div class="msg bot">Où veux-tu aller ? Exemple : « De Gare de l'Est à La Défense vers 18h, le plus fiable possible ».</div>
+    <div class="msg bot">Bonjour 👋 Dis-moi d’où tu pars, où tu vas et à quelle heure. Je compare les temps de parcours <b>prévus</b> (médiane et pire cas) et l’affluence, puis je te propose 3 trajets. Rien ne démarre sans ta validation.</div>
   </div>
-  <form id="f"><input id="q" placeholder="Où veux-tu aller ?" autocomplete="off" aria-label="Ta demande"><button id="send">➤</button></form>
+  <div id="sugg"><button>Gare de l’Est → La Défense 18h</button><button>Bastille → Saint-Lazare 8h30 fiable</button><button>Nation → Montparnasse 13h confort</button></div>
+  <form id="f"><input id="q" placeholder="Où veux-tu aller ?" autocomplete="off" aria-label="Ta demande"><button id="send">Envoyer</button></form>
 </section>
 <div id="ride"><button id="close">✕ Retour carte</button><iframe id="rideframe" title="Vue immersive" src="about:blank"></iframe></div>
 <script>
@@ -143,12 +158,14 @@ function animateDot(o){
 function renderPlan(r){
   if(r.error){say('bot',esc(r.error));return;}
   plan=r;selected=r.recommended;
+  const rec=r.options[r.recommended];
+  say('bot',`Arrivée prévue <b>${rec.arrival_q50}</b>, au pire <b>${rec.arrival_q90}</b> (q90) avec ${esc(rec.lines.join(' › '))}.`);
   say('bot',`${esc(r.params.origin_name)} → ${esc(r.params.destination_name)} · départ ${String(Math.floor(r.params.hour)).padStart(2,'0')}h${String(Math.round(r.params.hour%1*60)).padStart(2,'0')} · profil « ${esc(r.params.preference)} »<br><span class="note">Paramètres : ${esc(r.parser)} · prévisions : ${esc(r.forecast_model)}</span>`);
   const box=say('bot','');box.style.background='transparent';box.style.border='0';box.style.padding='0';box.style.display='grid';box.style.gap='8px';box.style.maxWidth='100%';
   r.options.forEach((o,i)=>{
     const c=document.createElement('div');c.className='opt'+(i===selected?' sel':'');c.tabIndex=0;
-    c.innerHTML=`<h3>${i===r.recommended?'⭐ Recommandé · ':''}${esc(o.label)}</h3><div class="lines">${o.lines.map(l=>`<span style="background:${(r.options[i].segments.find(s=>s.line===l)||{}).color}">${esc(l)}</span>`).join('')}</div>
-      Arrivée prévue <b>${o.arrival_q50}</b> · au pire ${o.arrival_q90} (q90)<br>${o.transfers} correspondance(s) · affluence ${crowdBadge(o.occupancy)}`;
+    const title=['Le plus rapide','Le plus fiable','Le moins bondé'][i]||esc(o.label);
+    c.innerHTML=`<h3><span>${title}</span>${i===r.recommended?'<span class="tag">⭐ Recommandé</span>':''}</h3><div class="lb">Arrivée ${o.arrival_q50} · au pire ${o.arrival_q90} · ${o.transfers} corresp. · ${Math.round(o.occupancy*100)} % d’occupation</div><div class="lines">${o.lines.map(l=>`<span style="background:${(o.segments.find(s=>s.line===l)||{}).color}">${esc(l)}</span>`).join('<span class="sep">›</span>')}</div>`;
     c.onclick=()=>{selected=i;box.querySelectorAll('.opt').forEach((e,j)=>e.classList.toggle('sel',j===i));showRoute(o);};
     box.append(c);
   });
@@ -170,13 +187,14 @@ async function approve(yes,card){
 $('#close').onclick=()=>$('#ride').classList.remove('on');
 $('#f').onsubmit=async e=>{
   e.preventDefault();const text=$('#q').value.trim();if(!text)return;$('#q').value='';$('#chat').classList.add('open');
-  say('user',esc(text));const wait=say('bot','Prévisions et recherche d\'itinéraire…');
+  say('user',esc(text));const wait=say('bot','<span class="note">l’agent réfléchit…</span> <span class="dots"><span></span><span></span><span></span></span>');
   try{const r=await (await fetch('/api/trip/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text})})).json();wait.remove();renderPlan(r);}
   catch{wait.textContent='Assistant indisponible, réessaie.';}
 };
 // bottom sheet mobile
 let y0=null;$('#handle').onpointerdown=e=>{y0=e.clientY;};addEventListener('pointerup',e=>{if(y0==null)return;const dy=e.clientY-y0;y0=null;$('#chat').classList.toggle('open',Math.abs(dy)<8?!$('#chat').classList.contains('open'):dy<0);});
 $('#q').onfocus=()=>$('#chat').classList.add('open');
+document.querySelectorAll('#sugg button').forEach(b=>b.onclick=()=>{$('#q').value='De '+b.textContent.replace('→','à');$('#f').requestSubmit();});
 </script>
 </body>
 </html>
