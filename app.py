@@ -10,7 +10,7 @@ from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from statistics import median
-from threading import Lock
+from threading import Lock, Thread
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 from zipfile import ZipFile
@@ -124,21 +124,50 @@ def api(path):
         return json.load(response)
 
 
+KEY_LOCKS = {}
+REFRESHING = set()
+
+
+def _refresh(key, ttl, fetch):
+    previous = CACHE.get(key, (0, 0, None, False))
+    now = time.time()
+    try:
+        value = fetch()
+    except (OSError, ValueError, KeyError) as error:
+        print(f"{key}: {type(error).__name__} {getattr(error, 'code', '')}", flush=True)
+        CACHE[key] = (now + min(ttl, 30), previous[1], previous[2], previous[2] is not None and previous[3])
+    else:
+        CACHE[key] = (time.time() + ttl, now, value, True)
+
+
 def cached(key, ttl, fetch):
+    """Cache par clé : un calcul lent (ex. véhicules) ne bloque plus les autres routes.
+    Une fois une valeur obtenue, elle est servie immédiatement pendant le recalcul en arrière-plan."""
     with LOCK:
-        now = time.time()
-        previous = CACHE.get(key, (0, 0, None, False))
-        if now < previous[0]:
-            return previous[2], previous[3], previous[1]
-        try:
-            value = fetch()
-        except (OSError, ValueError, KeyError) as error:
-            print(f"{key}: {type(error).__name__} {getattr(error, 'code', '')}", flush=True)
-            CACHE[key] = (now + min(ttl, 30), previous[1], previous[2], False)
-        else:
-            CACHE[key] = (now + ttl, now, value, True)
+        lock = KEY_LOCKS.setdefault(key, Lock())
+        previous = CACHE.get(key)
+    if previous and time.time() < previous[0]:
+        return previous[2], previous[3], previous[1]
+    if previous and previous[2] is not None:
+        with LOCK:
+            start = key not in REFRESHING
+            REFRESHING.add(key)
+        if start:
+            def run():
+                try:
+                    with lock:
+                        _refresh(key, ttl, fetch)
+                finally:
+                    with LOCK:
+                        REFRESHING.discard(key)
+            Thread(target=run, daemon=True).start()
+        return previous[2], previous[3], previous[1]
+    with lock:
+        current = CACHE.get(key)
+        if not current or time.time() >= current[0]:
+            _refresh(key, ttl, fetch)
         result = CACHE[key]
-        return result[2], result[3], result[1]
+    return result[2], result[3], result[1]
 
 
 def journeys(payload):
