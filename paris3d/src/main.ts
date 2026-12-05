@@ -28,6 +28,7 @@ const PLACES: Place[] = [
 
 // Les bâtiments BD TOPO couvrent toute la France : quelques centres-villes pour commencer
 const CITIES: Place[] = [
+  { name: 'Paris', center: [2.3488, 48.8566], zoom: 15.4, pitch: 64, bearing: -20 },
   { name: 'Lyon', center: [4.8565, 45.7605], zoom: 15.6, pitch: 68, bearing: -60 },
   { name: 'Marseille', center: [5.3698, 43.2950], zoom: 15.6, pitch: 66, bearing: 60 },
   { name: 'Toulouse', center: [1.4440, 43.6045], zoom: 15.8, pitch: 64, bearing: 20 },
@@ -253,10 +254,7 @@ function setupUi() {
     for (const place of list) {
       const b = document.createElement('button');
       b.textContent = place.name;
-      b.addEventListener('click', () => {
-        stopTour();
-        map.flyTo({ center: place.center, zoom: place.zoom, pitch: place.pitch, bearing: place.bearing, duration: 5000, essential: true });
-      });
+      b.addEventListener('click', () => { stopTour(); stopOrbit(); void enterCity(place); });
       container.appendChild(b);
     }
   };
@@ -264,6 +262,7 @@ function setupUi() {
   addChips($('#cities'), CITIES);
   setupSearch();
 
+  $('#free-view').addEventListener('click', () => freeView());
   $('#tour').addEventListener('click', () => (touring ? stopTour() : startTour()));
   $('#orbit').addEventListener('click', () => (orbiting ? stopOrbit() : startOrbit()));
   $('#panel-toggle').addEventListener('click', () => $('#panel').classList.toggle('collapsed'));
@@ -325,10 +324,72 @@ function setupSearch() {
   input.addEventListener('focus', () => (list.hidden = results.length === 0));
 }
 
+// ---------------- Mode ville : tout est préchargé en qualité maximale, puis le rendu ne change plus ----------------
+const CITY_RADIUS = 1300; // m autour du point choisi (≈ 2,6 × 2,6 km préchargés en z16 + orthophotos)
+let cityBusy = false;
+
+function waitIdle(timeout = 10000) {
+  return new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, timeout);
+    map.once('idle', () => { clearTimeout(t); resolve(); });
+  });
+}
+
+function offset([lng, lat]: [number, number], east: number, north: number): [number, number] {
+  return [lng + east / (111320 * Math.cos((lat * Math.PI) / 180)), lat + north / 110574];
+}
+
+async function enterCity(place: Place) {
+  if (cityBusy) return;
+  cityBusy = true;
+  const loader = $('#loader');
+  const text = $('#loader-text');
+  const progress = $('#loader-progress');
+  text.textContent = `Chargement de ${place.name} en qualité maximale…`;
+  progress.textContent = '';
+  loader.classList.remove('hidden');
+  try {
+    map.setMaxBounds(null);
+    map.setMinZoom(4);
+    photoBuildings.lock(place.center, CITY_RADIUS);
+    // 1. Tuiles de la carte (bâtiments, relief, photo aérienne) sur toute la zone : 9 points de vue
+    const steps = [-1, 0, 1];
+    let k = 0;
+    for (const dy of steps) for (const dx of steps) {
+      progress.textContent = `Carte ${++k}/9`;
+      map.jumpTo({ center: offset(place.center, dx * CITY_RADIUS * 0.6, dy * CITY_RADIUS * 0.6), zoom: 15.6, pitch: 0, bearing: 0 });
+      await waitIdle(5000);
+    }
+    // 2. Bâtiments photoréalistes (géométrie z16 + orthophotos) de toute la zone
+    map.jumpTo({ center: place.center, zoom: place.zoom, pitch: place.pitch, bearing: place.bearing });
+    await photoBuildings.preload((done, total) => (progress.textContent = `Bâtiments ${done}/${total}`));
+    await waitIdle(10000);
+    // 3. La caméra reste dans la zone préchargée et au-dessus du zoom des façades photo
+    const sw = offset(place.center, -CITY_RADIUS * 1.15, -CITY_RADIUS * 1.15);
+    const ne = offset(place.center, CITY_RADIUS * 1.15, CITY_RADIUS * 1.15);
+    map.setMaxBounds([sw, ne]);
+    map.setMinZoom(15);
+    ($('#free-view') as HTMLButtonElement).hidden = false;
+  } finally {
+    loader.classList.add('hidden');
+    cityBusy = false;
+    applyAmbience();
+  }
+}
+
+function freeView() {
+  photoBuildings.unlock();
+  map.setMaxBounds(null);
+  map.setMinZoom(4);
+  ($('#free-view') as HTMLButtonElement).hidden = true;
+  map.easeTo({ zoom: Math.min(map.getZoom(), 14), pitch: 60, duration: 1500 });
+}
+
 // ---------------- Visite guidée & orbite ----------------
 let touring = false;
 let tourIndex = 0;
 function startTour() {
+  freeView();
   touring = true;
   $('#tour').classList.add('active');
   const next = () => {

@@ -13,7 +13,7 @@
   <body>
     <div id="map"></div>
 
-    <div id="loader"><div class="spinner"></div><span>Chargement de Paris, des transports et des modèles 3D…</span></div>
+    <div id="loader"><div class="spinner"></div><span id="loader-text">Chargement de Paris, des transports et des modèles 3D…</span><span id="loader-progress" class="mono small"></span></div>
 
     <aside id="panel">
       <header>
@@ -102,6 +102,7 @@
           <span class="label">Paris</span>
           <div id="places" class="chips"></div>
           <div class="row gap">
+            <button id="free-view" class="action" hidden>⤢ Vue libre</button>
             <button id="tour" class="action">▶ Visite guidée</button>
             <button id="orbit" class="action">⟳ Orbite</button>
           </div>
