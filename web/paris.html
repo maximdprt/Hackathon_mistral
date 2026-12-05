@@ -50,6 +50,12 @@ header .brand-mark{margin-right:9px}
 <header><button id="mobile" aria-expanded="true">Replier</button><span class="brand-mark" aria-hidden="true"></span><small>ATLAS DES TRANSPORTS</small><h1>Paris en lignes</h1><p>Paris et proche couronne</p></header>
 <section class="panel"><h2>Réseau <span id="count"></span></h2>
 <label for="city">Ville</label> <select id="city"><option value="paris">Paris</option></select>
+<details id="more-networks"><summary>Autres réseaux en France</summary>
+<label for="network-search">Chercher un réseau</label>
+<input id="network-search" type="search" placeholder="Ex. Strasbourg, Grenoble, Marseille">
+<select id="network-options" aria-label="Réseaux correspondants"></select>
+<button id="network-open" type="button" disabled>Ouvrir</button>
+<p id="network-status" role="status"></p></details>
 <div id="modes" aria-label="Modes de transport"></div>
 <input id="search" type="search" aria-label="Rechercher une ligne" placeholder="Rechercher une ligne…">
 <div id="routes" aria-label="Lignes du réseau"></div>
@@ -235,20 +241,49 @@ const cities = {
   nantes:['Nantes',[-.72,47.13,-.39,47.32]], nice:['Nice',[7.10,43.61,7.36,43.80]],
   montpellier:['Montpellier',[3.75,43.53,4.02,43.73]], rennes:['Rennes',[-1.80,48.02,-1.54,48.20]]
 };
+const catalogId = id => /^[a-f0-9]{16}$/.test(id);
+let catalogNetworks = [];
+const networkSearch = document.querySelector('#network-search');
+const networkOptions = document.querySelector('#network-options');
+const networkOpen = document.querySelector('#network-open');
+const networkStatus = document.querySelector('#network-status');
+const simplify = value => value.toLocaleLowerCase('fr').normalize('NFD').replace(/\p{Diacritic}/gu,'');
+function updateCatalogOptions(){
+  const wanted = simplify(networkSearch.value.trim());
+  const matches = catalogNetworks.filter(n => simplify([n.name,...(n.areas || [])].join(" ")).includes(wanted));
+  networkOptions.replaceChildren(...matches.slice(0,40).map(n=>new Option(n.name,n.id)));
+  networkOpen.disabled = !matches.length;
+  networkStatus.textContent = matches.length+' réseaux'+(matches.length>40 ? ' · affine la recherche' : '');
+}
+networkSearch.oninput = updateCatalogOptions;
+networkOpen.onclick = () => loadCity(networkOptions.value);
+function coverage(features){
+  let west=180, south=90, east=-180, north=-90;
+  for (const feature of features) for (const arc of feature.geometry.coordinates) for (const [x,y] of arc){
+    west=Math.min(west,x); east=Math.max(east,x); south=Math.min(south,y); north=Math.max(north,y);
+  }
+  return west<east && south<north ? [west,south,east,north] : undefined;
+}
 function fitCity(){
   const [west,south,east,north] = cityBounds || bounds;
   map.fitBounds([[west,south],[east,north]],{padding:26,pitch:0,bearing:0});
 }
 async function loadCity(next){
   const request = ++cityRequest;
+  const regional = catalogId(next);
+  if(regional) networkStatus.textContent = 'Chargement du réseau…';
   try {
-    const response = await fetch(next === 'paris' ? '/api/paris/network' : '/api/network/'+next);
+    const response = await fetch(regional ? '/api/mobility-catalog/'+next+'/map' : next === 'paris' ? '/api/paris/network' : '/api/network/'+next);
     if (!response.ok) throw new Error();
     const data = await response.json();
     if (request !== cityRequest) return;
     city = next;
     map.getSource('mobility-live').setData(empty);
-    cityBounds = cities[city]?.[1];
+    cityBounds = regional ? coverage(data.features) : cities[city]?.[1];
+    if(regional){
+      const entry = catalogNetworks.find(n=>n.id===next);
+      networkStatus.textContent = (entry?.name || 'Réseau')+' · '+(data.features.length ? data.features.length+' lignes' : 'Tracés GTFS indisponibles');
+    }
     network = data.features.sort((a,b)=>Object.keys(labels).indexOf(a.properties.mode)-Object.keys(labels).indexOf(b.properties.mode)
       || a.properties.line.localeCompare(b.properties.line,'fr',{numeric:true}));
     palette.clear();
@@ -263,10 +298,11 @@ async function loadCity(next){
     chooseLine(null);
     render();
     reloadMobility();
-    if(request>1) fitCity();
+    if(request>1 && (!regional || cityBounds)) fitCity();
   } catch {
     if(request !== cityRequest) return;
     document.querySelector('#city').value = city;
+    if(regional) networkStatus.textContent = 'Réseau indisponible';
     document.querySelector('#count').textContent = 'Tracés indisponibles';
   }
 }
@@ -277,13 +313,20 @@ async function reloadMobility(){
   const request = ++feedRequest;
   const list = document.querySelector('#live-items');
   try {
-    const response = await fetch('/api/mobility-live/'+target);
+    const response = await fetch(catalogId(target) ? '/api/mobility-catalog/'+target+'/live' : '/api/mobility-live/'+target);
     if (!response.ok) throw new Error();
     const data = await response.json();
     if (request !== feedRequest) return;
     const items = data.positions.map(v => point(v.coordinates,{id:v.id, line:v.line || '', kind:'vehicle'}));
     for (const bike of data.bikes) items.push(point(bike.coordinates, {...bike, kind:'bike'}));
     map.getSource('mobility-live').setData(collection(items));
+    if(catalogId(target) && !cityBounds && items.length){
+      const first=items[0].geometry.coordinates;
+      const view=new maplibregl.LngLatBounds(first,first);
+      for(const item of items) view.extend(item.geometry.coordinates);
+      cityBounds=[view.getWest(),view.getSouth(),view.getEast(),view.getNorth()];
+      map.fitBounds(view,{padding:48,maxZoom:14});
+    }
     if (target !== 'paris') vehicleStatus.textContent = data.positions.length
       ? data.positions.length + ' véhicules · positions opérateur'
       : data.errors.length ? 'Flux opérateur partiellement indisponible' : 'Aucune position opérateur disponible actuellement';
@@ -697,6 +740,13 @@ map.on('load', () => {
   for(const [id,[name]] of Object.entries(cities)) citySelector.add(new Option(name,id));
   citySelector.onchange = () => loadCity(citySelector.value);
   loadCity('paris');
+  fetch('/api/mobility-catalog').then(response=>{
+    if(!response.ok) throw new Error();
+    return response.json();
+  }).then(data=>{
+    catalogNetworks=data;
+    updateCatalogOptions();
+  }).catch(()=>networkStatus.textContent='Catalogue momentanément indisponible');
   map.on('click','network',event=>{
     if(map.queryRenderedFeatures(event.point,{layers:['vehicles','vehicle-icons','vehicle-models','vehicle-labels','departures','mobility-live']}).length) return;
     chooseLine(event.features[0].properties);

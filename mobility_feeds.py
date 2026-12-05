@@ -64,7 +64,7 @@ CITY_FEEDS = {
 }
 
 
-def live_data(city, setting):
+def live_data(city, setting, resources=()):
     from datetime import datetime
     from google.protobuf.message import DecodeError
     from google.transit import gtfs_realtime_pb2
@@ -79,8 +79,11 @@ def live_data(city, setting):
         "toulouse": ["TISSEO_REALTIME_URL"],
     }.get(city, [])
 
-    for key in keys:
-        url = setting(key)
+    endpoints = [(key, setting(key)) for key in keys]
+    if resources:
+        endpoints.extend(("GTFS-RT", r["url"]) for r in resources
+                         if r["format"] == "gtfs-rt" and r.get("available"))
+    for key, url in endpoints[:8]:
         if not url:
             continue
         try:
@@ -127,9 +130,12 @@ def live_data(city, setting):
         except (OSError, ValueError, KeyError, TypeError, DecodeError):
             errors.append(key)
 
-    if city == "nantes" and setting("NAOLIB_GBFS_URL"):
+    gbfs = setting("NAOLIB_GBFS_URL") if city == "nantes" else next(
+        (r["url"] for r in resources if r["format"] == "gbfs" and r.get("available")), None)
+    if gbfs:
         try:
-            feeds = json.loads(read_url(setting("NAOLIB_GBFS_URL")))["data"]["feeds"]
+            feeds = json.loads(read_url(gbfs))["data"]
+            feeds = feeds.get("feeds") or next(iter(feeds.values()))["feeds"]
             urls = {feed["name"]: feed["url"] for feed in feeds}
             statuses = {str(s["station_id"]): s for s in json.loads(read_url(urls["station_status"]))["data"]["stations"]}
             for station in json.loads(read_url(urls["station_information"]))["data"]["stations"]:
@@ -140,8 +146,8 @@ def live_data(city, setting):
                               "coordinates": [station["lon"], station["lat"]],
                               "available": state.get("num_vehicles_available", state.get("num_bikes_available", 0)),
                               "docks": state.get("num_docks_available", 0)})
-        except (OSError, ValueError, KeyError, TypeError):
-            errors.append("NAOLIB_GBFS_URL")
+        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+            errors.append("GBFS")
     positions = [p for p in positions if 0 <= now - p["timestamp"] <= 300]
     departures.sort(key=lambda row: row["time"])
     return {"positions": positions, "departures": departures[:70], "alerts": list(dict.fromkeys(messages))[:10],

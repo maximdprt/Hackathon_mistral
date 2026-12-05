@@ -375,6 +375,28 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(503, "Données Paris indisponibles")
                 return
             self.reply(json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        elif path == "/api/mobility-catalog":
+            from mobility_catalog import catalog
+            networks = catalog(setting)
+            public = [{"id": n["id"], "name": n["name"], "areas": sorted(n["areas"]), "formats": sorted({r["format"] for r in n["resources"]})}
+                      for n in networks.values()]
+            self.reply(json.dumps(public, ensure_ascii=False).encode(), "application/json", compress=True)
+        elif (match := re.fullmatch(r"/api/mobility-catalog/([a-f0-9]{16})/(map|live)", path)):
+            from mobility_catalog import catalog, overlay
+            from mobility_feeds import live_data
+            network = catalog(setting).get(match[1])
+            if not network:
+                self.send_error(404)
+                return
+            if match[2] == "map":
+                payload = overlay(network)
+            else:
+                payload, healthy, _ = cached(("Catalogue temps réel", match[1]), 20,
+                    lambda: live_data("catalog", setting, network["resources"]))
+                if not healthy:
+                    self.send_error(503)
+                    return
+            self.reply(json.dumps(payload, ensure_ascii=False).encode(), "application/json", compress=True)
         elif (match := re.fullmatch(r"/api/mobility-live/(paris|lyon|lille|toulouse|bordeaux|nantes|nice|montpellier|rennes)", path)):
             from mobility_feeds import live_data
             city = match[1]
