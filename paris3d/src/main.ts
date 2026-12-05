@@ -89,6 +89,7 @@ const map = new maplibregl.Map({
   maxPitch: 85,
   minZoom: 4,
   hash: true,
+  attributionControl: { compact: true },
   canvasContextAttributes: { antialias: true },
   // Chargement unique : gros cache de tuiles, pas de fondu, préchargement des niveaux voisins
   maxTileCacheSize: 6000,
@@ -99,7 +100,8 @@ const map = new maplibregl.Map({
 
 const photoBuildings = new PhotoBuildingsLayer();
 // Téléchargement des bâtiments du point de départ en parallèle du démarrage de MapLibre
-if (map.getZoom() >= 15) warmTiles(map.getCenter().toArray() as [number, number], map.getBearing());
+// (seulement si les bâtiments 3D sont activés par défaut dans l'interface)
+if (map.getZoom() >= 15 && buildingsOn()) warmTiles(map.getCenter().toArray() as [number, number], map.getBearing());
 
 // Transports en direct (données « Paris en lignes » de Clément, modèles GLB)
 const transport = new Transport(map, {
@@ -108,6 +110,7 @@ const transport = new Transport(map, {
 }, 'labels-streets');
 
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true, showZoom: true }), 'bottom-right');
+map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: false }), 'bottom-right');
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 map.addControl(new maplibregl.FullscreenControl(), 'bottom-right');
 
@@ -174,6 +177,52 @@ function applyAmbience() {
   ($('#hour') as HTMLInputElement).value = String(state.hour);
 }
 
+// ---------------- Interrupteurs de couches ----------------
+const LAYER_TOGGLES: Record<string, string[]> = {
+  buildings: ['buildings', 'buildings-flat'],
+  trees: ['tree-trunks', 'tree-crowns'],
+  eiffel: ['eiffel'],
+  hillshade: ['hillshade'],
+  dxf: ['dxf-lines', 'dxf-water'],
+  labels: ['labels-streets', 'labels-monuments', 'labels-places'],
+};
+
+function buildingsOn() {
+  return ($('[data-toggle=buildings]') as HTMLInputElement | null)?.checked ?? true;
+}
+
+/** Applique l'état d'un interrupteur à la carte (appelé au changement et au démarrage) */
+function applyToggle(input: HTMLInputElement) {
+  const key = input.dataset.toggle!;
+  if (key === 'photo') {
+    map.setLayoutProperty('ortho', 'visibility', input.checked ? 'visible' : 'none');
+    const fade = input.checked ? STREET_FADE : 1;
+    for (const id of ['roads-minor', 'roads-major', 'roads-motorway', 'rail']) map.setPaintProperty(id, 'line-opacity', fade);
+    for (const id of ['road-surface', 'buildings-flat']) map.setPaintProperty(id, 'fill-opacity', fade);
+    return;
+  }
+  if (key === 'hd') {
+    // suréchantillonnage : rendu à 2× la densité de pixels de l'écran puis réduit par le navigateur
+    map.setPixelRatio(input.checked ? Math.max(2, window.devicePixelRatio * 1.5) : window.devicePixelRatio);
+    return;
+  }
+  if (key === 'detail') {
+    photoBuildings.enabled = input.checked && buildingsOn();
+    map.setPaintProperty('buildings', 'fill-extrusion-opacity', input.checked ? EXTRUSION_FADE : 1);
+    map.triggerRepaint();
+    return;
+  }
+  if (key === 'terrain') {
+    map.setTerrain(input.checked ? { source: 'dem', exaggeration: state.exaggeration } : null);
+    return;
+  }
+  for (const id of LAYER_TOGGLES[key] ?? []) map.setLayoutProperty(id, 'visibility', input.checked ? 'visible' : 'none');
+  if (key === 'buildings') {
+    photoBuildings.enabled = input.checked && ($('[data-toggle=detail]') as HTMLInputElement).checked;
+    map.triggerRepaint();
+  }
+}
+
 // ---------------- Interface ----------------
 function $(sel: string) {
   return document.querySelector(sel) as HTMLElement;
@@ -218,45 +267,8 @@ function setupUi() {
     });
   }
 
-  const toggles: Record<string, string[]> = {
-    buildings: ['buildings', 'buildings-flat'],
-    trees: ['tree-trunks', 'tree-crowns'],
-    eiffel: ['eiffel'],
-    hillshade: ['hillshade'],
-    dxf: ['dxf-lines', 'dxf-water'],
-    labels: ['labels-streets', 'labels-monuments', 'labels-places'],
-  };
   for (const input of document.querySelectorAll<HTMLInputElement>('[data-toggle]')) {
-    input.addEventListener('change', () => {
-      const key = input.dataset.toggle!;
-      if (key === 'photo') {
-        map.setLayoutProperty('ortho', 'visibility', input.checked ? 'visible' : 'none');
-        const fade = input.checked ? STREET_FADE : 1;
-        for (const id of ['roads-minor', 'roads-major', 'roads-motorway', 'rail']) map.setPaintProperty(id, 'line-opacity', fade);
-        for (const id of ['road-surface', 'buildings-flat']) map.setPaintProperty(id, 'fill-opacity', fade);
-        return;
-      }
-      if (key === 'hd') {
-        // suréchantillonnage : rendu à 2× la densité de pixels de l'écran puis réduit par le navigateur
-        map.setPixelRatio(input.checked ? Math.max(2, window.devicePixelRatio * 1.5) : window.devicePixelRatio);
-        return;
-      }
-      if (key === 'detail') {
-        photoBuildings.enabled = input.checked;
-        map.setPaintProperty('buildings', 'fill-extrusion-opacity', input.checked ? EXTRUSION_FADE : 1);
-        map.triggerRepaint();
-        return;
-      }
-      if (key === 'terrain') {
-        map.setTerrain(input.checked ? { source: 'dem', exaggeration: state.exaggeration } : null);
-        return;
-      }
-      for (const id of toggles[key]) map.setLayoutProperty(id, 'visibility', input.checked ? 'visible' : 'none');
-      if (key === 'buildings') {
-        photoBuildings.enabled = input.checked && ($('[data-toggle=detail]') as HTMLInputElement).checked;
-        map.triggerRepaint();
-      }
-    });
+    input.addEventListener('change', () => applyToggle(input));
   }
 
   const addChips = (container: HTMLElement, list: Place[]) => {
@@ -266,9 +278,14 @@ function setupUi() {
       b.addEventListener('click', () => {
         stopTour();
         stopOrbit();
-        // téléchargements lancés tout de suite, pendant que le mode ville prépare la zone
-        photoBuildings.prefetch(place.center, place.bearing);
-        void enterCity(place);
+        collapseOnMobile();
+        if (buildingsOn()) {
+          // téléchargements lancés tout de suite, pendant que le mode ville prépare la zone
+          photoBuildings.prefetch(place.center, place.bearing);
+          void enterCity(place);
+        } else {
+          map.flyTo({ center: place.center, zoom: place.zoom, pitch: place.pitch, bearing: place.bearing, duration: 4500, essential: true });
+        }
       });
       container.appendChild(b);
     }
@@ -280,9 +297,94 @@ function setupUi() {
   $('#free-view').addEventListener('click', () => freeView());
   $('#tour').addEventListener('click', () => (touring ? stopTour() : startTour()));
   $('#orbit').addEventListener('click', () => (orbiting ? stopOrbit() : startOrbit()));
-  $('#panel-toggle').addEventListener('click', () => $('#panel').classList.toggle('collapsed'));
+  setupShell();
   map.on('mousedown', () => { stopTour(); stopOrbit(); });
   map.on('touchstart', () => { stopTour(); stopOrbit(); });
+}
+
+// ---------------- Coque de l'interface : onglets, tiroir mobile, astuce ----------------
+const isMobile = () => window.matchMedia('(max-width: 899px)').matches;
+
+function setPanelOpen(open: boolean) {
+  const panel = $('#panel');
+  panel.classList.toggle('collapsed', !open);
+  const btn = $('#panel-toggle');
+  btn.setAttribute('aria-expanded', String(open));
+  btn.setAttribute('aria-label', open ? 'Replier le panneau' : 'Déplier le panneau');
+}
+
+/** Sur téléphone, on replie le tiroir pour laisser voir la carte après un choix */
+function collapseOnMobile() {
+  if (isMobile()) setPanelOpen(false);
+}
+
+function selectTab(name: string, focus = false) {
+  for (const tab of document.querySelectorAll<HTMLButtonElement>('[role=tab]')) {
+    const on = tab.dataset.tab === name;
+    tab.setAttribute('aria-selected', String(on));
+    tab.tabIndex = on ? 0 : -1;
+    $(`#${tab.getAttribute('aria-controls')}`).hidden = !on;
+    if (on && focus) tab.focus();
+  }
+  setPanelOpen(true);
+}
+
+function setupShell() {
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role=tab]')];
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => {
+      const panel = $('#panel');
+      // re-toucher l'onglet actif replie/déplie le tiroir
+      if (tab.getAttribute('aria-selected') === 'true' && isMobile()) setPanelOpen(panel.classList.contains('collapsed'));
+      else selectTab(tab.dataset.tab!);
+    });
+    tab.addEventListener('keydown', (e) => {
+      const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+      if (d) selectTab(tabs[(i + d + tabs.length) % tabs.length].dataset.tab!, true);
+    });
+  });
+
+  // poignée du tiroir : toucher pour replier/déplier, glisser vers le bas/haut
+  const handle = $('#panel-toggle');
+  handle.addEventListener('click', () => setPanelOpen($('#panel').classList.contains('collapsed')));
+  let startY: number | null = null;
+  handle.addEventListener('pointerdown', (e) => { startY = e.clientY; });
+  window.addEventListener('pointerup', (e) => {
+    if (startY === null) return;
+    const dy = e.clientY - startY;
+    startY = null;
+    if (Math.abs(dy) > 30) setPanelOpen(dy < 0);
+  });
+
+  // les contrôles de la carte restent au-dessus du tiroir sur téléphone
+  const panel = $('#panel');
+  const syncSheet = () => {
+    document.documentElement.style.setProperty('--sheet-h', isMobile() ? `${panel.offsetHeight}px` : '0px');
+  };
+  new ResizeObserver(syncSheet).observe(panel);
+  window.addEventListener('resize', syncSheet);
+
+  // un véhicule sélectionné sur la carte ouvre l'onglet Transports
+  new MutationObserver(() => {
+    if (!($('#tr-follow') as HTMLButtonElement).hidden) selectTab('transport');
+  }).observe($('#tr-follow'), { attributes: true, attributeFilter: ['hidden'] });
+
+  // astuce de navigation, une seule fois par appareil
+  let seen = false;
+  try { seen = localStorage.getItem('p3d-hint') === '1'; } catch { /* stockage indisponible */ }
+  if (!seen) {
+    const hint = $('#hint');
+    hint.hidden = false;
+    const close = () => {
+      hint.hidden = true;
+      try { localStorage.setItem('p3d-hint', '1'); } catch { /* stockage indisponible */ }
+    };
+    $('#hint-close').addEventListener('click', close);
+    setTimeout(close, 9000);
+  }
+
+  // sur téléphone, le tiroir démarre replié pour montrer la carte
+  if (isMobile()) setPanelOpen(false);
 }
 
 // ---------------- Recherche de commune / adresse (géocodage IGN) ----------------
@@ -302,7 +404,9 @@ function setupSearch() {
     photoBuildings.prefetch([r.x, r.y], map.getBearing());
     map.flyTo({ center: [r.x, r.y], zoom: isCity ? 15.4 : 17, pitch: 65, bearing: map.getBearing(), duration: 5000, essential: true });
     input.value = r.fulltext;
+    input.blur();
     list.hidden = true;
+    collapseOnMobile();
   };
 
   const render = () => {
@@ -514,6 +618,7 @@ setupUi();
 // de toutes les ressources (polices, relief, PMTiles) : l'affichage devient progressif.
 map.once('style.load', () => {
   map.addLayer(photoBuildings, 'tree-trunks');
+  for (const input of document.querySelectorAll<HTMLInputElement>('[data-toggle]')) applyToggle(input);
   transport.start();
   applyAmbience();
   $('#loader').classList.add('hidden');

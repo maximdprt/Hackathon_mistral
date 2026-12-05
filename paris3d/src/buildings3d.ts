@@ -465,6 +465,7 @@ export class PhotoBuildingsLayer implements CustomLayerInterface {
 
   /** Précharge les bâtiments proches d'une destination (appelé au début d'un flyTo) */
   prefetch(center: [number, number], bearing: number) {
+    if (!this.enabled) return; // bâtiments désactivés : rien à télécharger
     // téléchargements lancés tout de suite (HTTP/2) ; le maillage suit au rythme de la file
     warmTiles(center, bearing);
     const tiles = this.wantedTiles(new LngLat(center[0], center[1]), bearing, false);
