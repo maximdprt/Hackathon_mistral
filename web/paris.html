@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27%20viewBox=%270%200%2064%2064%27%3E%3Crect%20width=%2764%27%20height=%2764%27%20rx=%2718%27%20fill=%27%23ae4216%27/%3E%3Cpath%20d=%27M15%2044h10c9%200%2012-24%2021-24h3M15%2020h10c9%200%2012%2024%2021%2024h3%27%20fill=%27none%27%20stroke=%27%23ffe0bf%27%20stroke-width=%274%27%20stroke-linecap=%27round%27/%3E%3Cg%20fill=%27%23fffaf4%27%20stroke=%27%23ae4216%27%20stroke-width=%271.5%27%3E%3Ccircle%20cx=%2715%27%20cy=%2720%27%20r=%274%27/%3E%3Ccircle%20cx=%2715%27%20cy=%2744%27%20r=%274%27/%3E%3Ccircle%20cx=%2749%27%20cy=%2720%27%20r=%274%27/%3E%3Ccircle%20cx=%2749%27%20cy=%2744%27%20r=%274%27/%3E%3C/g%3E%3C/svg%3E">
 <title>Paris · Transports en mouvement</title>
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.css">
 <script src="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.js"></script>
@@ -37,13 +38,16 @@ aside{padding-top:60px;background:linear-gradient(#56260f 60px,#fffaf4 60px)}
 #send:disabled{opacity:.55}
 #chat-status{text-align:center}
 @media(max-width:700px){#views{inset:auto 0 0;justify-content:center;border-radius:0;padding:6px 6px max(6px,env(safe-area-inset-bottom))}#views button{flex:1}aside{bottom:49px;padding-top:0;background:#fffaf4}#assistant{inset:0 0 calc(46px + env(safe-area-inset-bottom));grid-template-rows:54px minmax(0,1fr) auto}.chat-top{padding:8px 14px;gap:6px}#chat-scroll{padding:16px}#composer{padding-bottom:10px}}
+.brand-mark{display:inline-block;width:42px;height:42px;flex:none;vertical-align:middle;background:center/contain no-repeat url("data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27%20viewBox=%270%200%2064%2064%27%3E%3Crect%20width=%2764%27%20height=%2764%27%20rx=%2718%27%20fill=%27%23ae4216%27/%3E%3Cpath%20d=%27M15%2044h10c9%200%2012-24%2021-24h3M15%2020h10c9%200%2012%2024%2021%2024h3%27%20fill=%27none%27%20stroke=%27%23ffe0bf%27%20stroke-width=%274%27%20stroke-linecap=%27round%27/%3E%3Cg%20fill=%27%23fffaf4%27%20stroke=%27%23ae4216%27%20stroke-width=%271.5%27%3E%3Ccircle%20cx=%2715%27%20cy=%2720%27%20r=%274%27/%3E%3Ccircle%20cx=%2715%27%20cy=%2744%27%20r=%274%27/%3E%3Ccircle%20cx=%2749%27%20cy=%2720%27%20r=%274%27/%3E%3Ccircle%20cx=%2749%27%20cy=%2744%27%20r=%274%27/%3E%3C/g%3E%3C/svg%3E")}
+header .brand-mark{margin-right:9px}
+.welcome-icon.brand-mark{width:64px;height:64px;background-color:transparent}
 </style>
 </head>
 <body>
 <div id="map" aria-label="Carte des transports à Paris"></div>
 <button id="overview">Vue d’ensemble ↗</button>
 <aside>
-<header><button id="mobile" aria-expanded="true">Replier</button><small>ATLAS DES TRANSPORTS</small><h1>Paris en lignes</h1><p>Paris et proche couronne</p></header>
+<header><button id="mobile" aria-expanded="true">Replier</button><span class="brand-mark" aria-hidden="true"></span><small>ATLAS DES TRANSPORTS</small><h1>Paris en lignes</h1><p>Paris et proche couronne</p></header>
 <section class="panel"><h2>Réseau <span id="count"></span></h2>
 <div id="modes" aria-label="Modes de transport"></div>
 <input id="search" type="search" aria-label="Rechercher une ligne" placeholder="Rechercher une ligne…">
@@ -63,7 +67,7 @@ aside{padding-top:60px;background:linear-gradient(#56260f 60px,#fffaf4 60px)}
   <header class="chat-top"><strong>Assistant transport · Mistral</strong><button id="new-chat" type="button">＋ Nouvelle discussion</button></header>
   <div id="chat-scroll">
     <div id="welcome">
-      <span class="welcome-icon" aria-hidden="true">↗</span>
+      <span class="welcome-icon brand-mark" aria-hidden="true"></span>
       <h2>Où veux-tu aller ?</h2>
       <p>Itinéraires, durées et perturbations en Île-de-France.</p>
       <div class="prompts">
