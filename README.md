@@ -46,13 +46,13 @@ Avec Python 3.10+ et le ZIP GTFS IDFM dans `~/Downloads/IDFM-gtfs.zip` :
 python3 app.py
 ```
 
-Ouvrir [la carte locale](http://127.0.0.1:8765). Le premier démarrage lit le ZIP et prépare le réseau T6. Pour utiliser un autre emplacement, ajouter `GTFS_ZIP=/chemin/IDFM-gtfs.zip` au fichier `.env`. Le fond OpenFreeMap et les services PRIM et Mistral nécessitent Internet.
+Ouvrir [la carte locale](http://127.0.0.1:8765). Le premier démarrage lit le ZIP et prépare le réseau T6. Pour utiliser un autre emplacement, ajouter `"GTFS_ZIP": "/chemin/IDFM-gtfs.zip"` au fichier JSON local `.city-flow.local.json`. Le fond OpenFreeMap et les services PRIM et Mistral nécessitent Internet.
 
 Définir `PRIM_KEY` pour les prévisions et les alertes, puis `MISTRAL_API_KEY` pour le bouton de résumé. Les positions violettes sont estimées à partir des passages PRIM. Les positions grises suivent les horaires du ZIP. La carte ne couvre que le T6 dans cette version.
 
 ## ClickHouse partagé
 
-Renseigner dans le `.env` local `CLICKHOUSE_URL` (adresse HTTPS du service), `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` et `CLICKHOUSE_DATABASE=mobilite`. Le service de l'équipe a été joignable en HTTPS sur le port 443.
+Renseigner les propriétés `CLICKHOUSE_URL` (adresse HTTPS du service), `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` et `CLICKHOUSE_DATABASE` dans le fichier JSON local `.city-flow.local.json`. Ce fichier est ignoré par Git. Il contient également les URL des flux et le catalogue City Flow. Le fichier `.env` contient les clés et identifiants API. Le service de l'équipe a été joignable en HTTPS sur le port 443.
 
 ```bash
 python3 import_clickhouse.py --check

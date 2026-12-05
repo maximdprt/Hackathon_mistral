@@ -31,7 +31,7 @@ class ClickHouse:
         self.db = identifier(setting("CLICKHOUSE_DATABASE", "mobilite"))
         username, password = setting("CLICKHOUSE_USER"), setting("CLICKHOUSE_PASSWORD")
         if not username or not password:
-            raise ValueError("Renseigner CLICKHOUSE_USER et CLICKHOUSE_PASSWORD dans le .env.")
+            raise ValueError("Renseigner CLICKHOUSE_USER et CLICKHOUSE_PASSWORD dans .city-flow.local.json.")
         self.auth = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
 
     def query(self, sql, data=None, token=None):

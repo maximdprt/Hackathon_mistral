@@ -32,7 +32,13 @@ def setting(name, default=""):
             key, _, value = line.partition("=")
             if key.strip() == name:
                 return value.strip().strip("\"'")
-    return default
+    config = ROOT / ".city-flow.local.json"
+    try:
+        values = json.loads(config.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+    value = values.get(name, default)
+    return json.dumps(value, ensure_ascii=False) if isinstance(value, (list, dict)) else value
 
 
 def stop_key(value):
@@ -456,7 +462,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     path = Path(setting("GTFS_ZIP", str(Path.home() / "Downloads/IDFM-gtfs.zip"))).expanduser()
     if not path.is_file():
-        raise SystemExit("Indique le chemin du ZIP IDFM dans GTFS_ZIP dans le .env.")
+        raise SystemExit("Indique GTFS_ZIP dans .city-flow.local.json.")
     NETWORK = load_network(path)
     port = int(setting("PORT", "8765"))
     print(f"T6 : http://127.0.0.1:{port}", flush=True)
