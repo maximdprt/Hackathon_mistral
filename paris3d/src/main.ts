@@ -7,7 +7,8 @@ import './styles.css';
 import { buildEiffelTower } from './eiffel';
 import { paletteForSun, type Palette } from './palette';
 import { buildStyle, buildingColor, skySpec, type ColorMode, HEIGHT, STREET_FADE, EXTRUSION_FADE } from './style';
-import { PhotoBuildingsLayer } from './buildings3d';
+import { PhotoBuildingsLayer, warmTiles } from './buildings3d';
+import { registerIgnProtocol } from './ignTiles';
 import { sunPosition } from './sun';
 
 const PARIS: [number, number] = [2.3488, 48.8534];
@@ -67,6 +68,7 @@ function dateAtHour(hour: number) {
 maplibregl.setWorkerUrl(workerUrl);
 const protocol = new Protocol();
 maplibregl.addProtocol('pmtiles', protocol.tile);
+registerIgnProtocol();
 
 const eiffel = buildEiffelTower();
 // Ambiance initiale calculée sur Paris ; ensuite le soleil suit le centre de la vue
@@ -89,6 +91,8 @@ const map = new maplibregl.Map({
 });
 
 const photoBuildings = new PhotoBuildingsLayer();
+// Téléchargement des bâtiments du point de départ en parallèle du démarrage de MapLibre
+if (map.getZoom() >= 15) warmTiles(map.getCenter().toArray() as [number, number], map.getBearing());
 
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true, showZoom: true }), 'bottom-right');
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
@@ -218,6 +222,11 @@ function setupUi() {
         for (const id of ['road-surface', 'buildings-flat']) map.setPaintProperty(id, 'fill-opacity', fade);
         return;
       }
+      if (key === 'hd') {
+        // suréchantillonnage : rendu à 2× la densité de pixels de l'écran puis réduit par le navigateur
+        map.setPixelRatio(input.checked ? Math.max(2, window.devicePixelRatio * 1.5) : window.devicePixelRatio);
+        return;
+      }
       if (key === 'detail') {
         photoBuildings.enabled = input.checked;
         map.setPaintProperty('buildings', 'fill-extrusion-opacity', input.checked ? EXTRUSION_FADE : 1);
@@ -242,6 +251,7 @@ function setupUi() {
       b.textContent = place.name;
       b.addEventListener('click', () => {
         stopTour();
+        photoBuildings.prefetch(place.center, place.bearing);
         map.flyTo({ center: place.center, zoom: place.zoom, pitch: place.pitch, bearing: place.bearing, duration: 5000, essential: true });
       });
       container.appendChild(b);
@@ -272,6 +282,7 @@ function setupSearch() {
     stopTour();
     stopOrbit();
     const isCity = r.poiType?.includes('commune') || r.kind === 'municipality';
+    photoBuildings.prefetch([r.x, r.y], map.getBearing());
     map.flyTo({ center: [r.x, r.y], zoom: isCity ? 15.4 : 17, pitch: 65, bearing: map.getBearing(), duration: 5000, essential: true });
     input.value = r.fulltext;
     list.hidden = true;
@@ -321,6 +332,7 @@ function startTour() {
   const next = () => {
     if (!touring) return;
     const p = PLACES[tourIndex++ % PLACES.length];
+    photoBuildings.prefetch(p.center, p.bearing);
     map.flyTo({ center: p.center, zoom: p.zoom, pitch: p.pitch, bearing: p.bearing, duration: 7000, curve: 1.3, essential: true });
     map.once('moveend', () => {
       if (!touring) return;
@@ -419,14 +431,23 @@ function updateStats() {
 // ---------------- Démarrage ----------------
 setupUi();
 ($('#live') as HTMLInputElement).checked = state.live;
-map.on('load', () => {
+// Le calque de bâtiments est ajouté dès que le style est lu, sans attendre la fin du chargement
+// de toutes les ressources (polices, relief, PMTiles) : l'affichage devient progressif.
+map.once('style.load', () => {
   map.addLayer(photoBuildings, 'tree-trunks');
   applyAmbience();
-  setupInspector();
-  updateStats();
   $('#loader').classList.add('hidden');
 });
-map.on('idle', updateStats);
+map.on('load', () => {
+  setupInspector();
+  updateStats();
+});
+map.on('idle', () => {
+  updateStats();
+  // déclenche le chargement des toits haute résolution une fois la caméra immobile,
+  // seulement s'il en reste (sinon idle → repaint → idle tournerait en boucle)
+  if (photoBuildings.needsHiRes()) map.triggerRepaint();
+});
 
 // L'éclairage dépend de la position : on le recalcule quand on change de ville
 let lastSunCenter = map.getCenter();

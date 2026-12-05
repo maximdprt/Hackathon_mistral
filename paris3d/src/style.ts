@@ -12,7 +12,8 @@ import { EIFFEL_BDTOPO_HEIGHTS } from './eiffel';
 
 export type ColorMode = 'realiste' | 'hauteur' | 'usage';
 
-const IGN_TILES = 'https://data.geopf.fr/tms/1.0.0/PLAN.IGN/{z}/{x}/{y}.pbf';
+// Passe par le cache partagé avec le calque de bâtiments (voir ignTiles.ts)
+const IGN_TILES = 'ign://{z}/{x}/{y}';
 const DEM_TILES = 'https://tiles.mapterhorn.com/{z}/{x}/{y}.webp';
 const ORTHO_TILES = 'https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS'
   + '&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg';

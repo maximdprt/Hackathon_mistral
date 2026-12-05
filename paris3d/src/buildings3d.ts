@@ -5,48 +5,29 @@
 //    rez-de-chaussée vitré, éclairage solaire, fenêtres allumées la nuit
 // Deux niveaux de détail : tuiles z16 près de la caméra, tuiles z14 (bâtiments principaux) au loin.
 
-import { MercatorCoordinate, type CustomLayerInterface, type CustomRenderMethodInput, type Map as MLMap } from 'maplibre-gl';
-import { VectorTile, classifyRings } from '@mapbox/vector-tile';
-import { PbfReader } from 'pbf';
-import earcut from 'earcut';
-import { EIFFEL_BDTOPO_HEIGHTS } from './eiffel';
+import { LngLat, MercatorCoordinate, type CustomLayerInterface, type CustomRenderMethodInput, type Map as MLMap } from 'maplibre-gl';
+import { NEAR_Z, FAR_Z, STRIDE, type BuiltMesh } from './mesh';
+import { fetchIgnTile } from './ignTiles';
 
-const IGN_TILE = (z: number, x: number, y: number) => `https://data.geopf.fr/tms/1.0.0/PLAN.IGN/${z}/${x}/${y}.pbf`;
-const ORTHO_TILE = (z: number, x: number, y: number) =>
-  'https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS'
-  + `&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX=${z}&TILEROW=${y}&TILECOL=${x}&FORMAT=image/jpeg`;
-
-const NEAR_Z = 16;
-const FAR_Z = 14;
-const NEAR_RADIUS = 700; // m : tuiles z14 dont le bord est à moins de cette distance → détail z16
-const FAR_RADIUS = 3000; // m
-const FAR_MIN_AREA = 150; // m² : au loin, on ignore les petits bâtiments
-const FAR_SIMPLIFY = 1.5; // m : tolérance de simplification des contours au loin
-const MIN_ZOOM = 15;
-const MAX_CACHE = 160;
-const MAX_FETCHES = 6;
-
-const FLAT = new Set([
-  'CIMETIERE_SURF', 'CIMETIERE_MILI_SURF', 'NECROPOLE_NATIONALE', 'FOOT_SURF', 'PISTE_SPORT_SURF',
-  'TENNIS_SURF', 'PISTE_HERBE', 'PISTE_DUR', 'MULTI_SPORT_SURF', 'SPORT_INDIF_SURF', 'NATATION_SURF',
-  'CENTRALE_PHOTOVOLTAIQUE', 'BARRAGE_SURF', 'ECLUSE_SURF', 'PECHERIE_SURF',
-]);
-const PLAIN = new Set([
-  'HANGAR', 'HANGAR_COMMERCIAL', 'HANGAR_INDUSTRIEL', 'HANGAR_PUBLIC', 'BATI_INDUSTRIEL', 'SERRE_SURF', 'SILO_SURF',
-  'EGLISE_SURF', 'CHRETIEN_SURF', 'CHAPELLE_SURF', 'MOSQUEE_SURF', 'SYNAGOGUE_SURF', 'AUTRE_CULTE_SURF',
-  'RELIGIEUX_QQUE', 'MONUMENT_SURF', 'ARC_TRIOMPHE_SURF', 'CHATEAU_SURF', 'FORTIF_SURF', 'TOUR_MOULIN_SURF',
-  'RESERVOIR_INDUS_SURF', 'RESERVOIR_EAU_SURF', 'CHATEAU_EAU_SURF', 'POSTE_ELEC_SURF', 'BATI_PEAGE',
-]);
-const FALLBACK_HEIGHT: Record<string, number> = {
-  MONUMENT_SURF: 3, HANGAR: 6, HANGAR_COMMERCIAL: 6, HANGAR_INDUSTRIEL: 6, HANGAR_PUBLIC: 6, BATI_INDUSTRIEL: 6,
-  EGLISE_SURF: 14, CHRETIEN_SURF: 14, CHAPELLE_SURF: 10, BATI_QQUE: 5,
+// Orthophoto d'une tuile entière en une seule requête WMS (au lieu de 16 à 64 tuiles WMTS)
+const ORTHO_WMS = (z: number, x: number, y: number, size: number) => {
+  const R = 20037508.342789244;
+  const n = 2 ** z;
+  const x0 = (x / n) * 2 * R - R, x1 = ((x + 1) / n) * 2 * R - R;
+  const y1 = R - (y / n) * 2 * R, y0 = R - ((y + 1) / n) * 2 * R;
+  return 'https://data.geopf.fr/wms-r?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=ORTHOIMAGERY.ORTHOPHOTOS&STYLES='
+    + `&CRS=EPSG:3857&BBOX=${x0},${y0},${x1},${y1}&WIDTH=${size}&HEIGHT=${size}&FORMAT=image/jpeg`;
 };
 
-const KIND_WINDOWS = 0;
-const KIND_PLAIN = 1;
-const KIND_ROOF = 2;
-const BURY = 3; // m : les murs descendent sous le sol pour absorber les écarts sol IGN / MNT
-const STRIDE = 20; // octets par sommet
+const NEAR_RADIUS = 700; // m : tuiles z14 dont le bord est à moins de cette distance → détail z16
+const FAR_RADIUS = 3000; // m
+const MIN_ZOOM = 15;
+const HI_RES_RADIUS = 450; // m : toits en orthophoto zoom 19 dans ce rayon
+const MAX_CACHE = 160;
+// data.geopf.fr répond en HTTP/2 au navigateur : pas de limite de 6 connexions, on parallélise davantage
+const MAX_MESH_FETCHES = 8;
+const MAX_ORTHO_FETCHES = 8;
+const WORKERS = Math.max(2, Math.min(4, (navigator.hardwareConcurrency || 4) - 1));
 
 export interface BuildingLook {
   wallA: string; wallB: string; wallC: string; roof: string; lit: string; light: string; glass: string;
@@ -58,185 +39,11 @@ interface TileMesh {
   key: string; z: number; x: number; y: number;
   vao: WebGLVertexArrayObject | null; vbo: WebGLBuffer | null; ibo: WebGLBuffer | null; count: number; u32: boolean;
   ortho: WebGLTexture | null;
+  orthoHi: boolean;
+  orthoLoading: boolean;
+  orthoFails: number; // échecs de la photo basse résolution
+  orthoHiFailed: boolean; // la photo haute résolution a échoué : on ne la redemande pas
   lastUsed: number;
-}
-
-// ---------------------------------------------------------------- géométrie
-
-function clipRing(ring: [number, number][], ext: number): [number, number][] {
-  type P = [number, number];
-  const clip = (pts: P[], inside: (p: P) => boolean, cut: (a: P, b: P) => P) => {
-    const out: P[] = [];
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[i], b = pts[(i + 1) % pts.length];
-      const ia = inside(a), ib = inside(b);
-      if (ia) out.push(a);
-      if (ia !== ib) out.push(cut(a, b));
-    }
-    return out;
-  };
-  const lerpX = (a: P, b: P, x: number): P => [x, a[1] + ((x - a[0]) / (b[0] - a[0])) * (b[1] - a[1])];
-  const lerpY = (a: P, b: P, y: number): P => [a[0] + ((y - a[1]) / (b[1] - a[1])) * (b[0] - a[0]), y];
-  let r = ring;
-  r = clip(r, (p) => p[0] >= 0, (a, b) => lerpX(a, b, 0));
-  if (r.length) r = clip(r, (p) => p[0] <= ext, (a, b) => lerpX(a, b, ext));
-  if (r.length) r = clip(r, (p) => p[1] >= 0, (a, b) => lerpY(a, b, 0));
-  if (r.length) r = clip(r, (p) => p[1] <= ext, (a, b) => lerpY(a, b, ext));
-  return r;
-}
-
-/** Douglas-Peucker sur un anneau fermé (tolérance en unités de tuile) */
-function simplifyRing(ring: [number, number][], tol: number): [number, number][] {
-  if (ring.length <= 4) return ring;
-  const keep = new Uint8Array(ring.length);
-  keep[0] = keep[ring.length - 1] = 1;
-  const stack: [number, number][] = [[0, ring.length - 1]];
-  const t2 = tol * tol;
-  while (stack.length) {
-    const [i, j] = stack.pop()!;
-    const [ax, ay] = ring[i], [bx, by] = ring[j];
-    const dx = bx - ax, dy = by - ay;
-    const l2 = dx * dx + dy * dy || 1e-9;
-    let best = -1, bestD = t2;
-    for (let k = i + 1; k < j; k++) {
-      const [px, py] = ring[k];
-      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2));
-      const ex = ax + t * dx - px, ey = ay + t * dy - py;
-      const d = ex * ex + ey * ey;
-      if (d > bestD) { bestD = d; best = k; }
-    }
-    if (best >= 0) { keep[best] = 1; stack.push([i, best], [best, j]); }
-  }
-  const out = ring.filter((_, k) => keep[k]);
-  return out.length >= 3 ? out : ring;
-}
-
-function ringArea(r: [number, number][]) {
-  let a = 0;
-  for (let k = 0; k < r.length; k++) {
-    const p = r[k], q = r[(k + 1) % r.length];
-    a += p[0] * q[1] - q[0] * p[1];
-  }
-  return Math.abs(a) / 2;
-}
-
-function hash01(a: number, b: number) {
-  const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453;
-  return s - Math.floor(s);
-}
-
-/** Construit le maillage d'une tuile : murs + toits, coordonnées locales à la tuile. */
-function buildMesh(data: ArrayBuffer, z: number, x: number, y: number) {
-  const tile = new VectorTile(new PbfReader(new Uint8Array(data)));
-  const layer = tile.layers.bati_surf;
-  if (!layer) return null;
-  const ext = layer.extent;
-  // mètres par unité de tuile (au centre de la tuile)
-  const n = 2 ** z;
-  const latC = Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 0.5)) / n)));
-  const mPerUnit = (40075016.686 * Math.cos(latC)) / n / ext;
-
-  const verts: number[] = []; // x, y, ground_dm, h_dm, top_dm, u_dm, nx, ny, nz, kind, seed
-  const idx: number[] = [];
-  const grounds: number[] = [];
-  for (let i = 0; i < layer.length; i++) {
-    const g = layer.feature(i).properties.alti_sol;
-    if (typeof g === 'number') grounds.push(g);
-  }
-  grounds.sort((a, b) => a - b);
-  const medianGround = grounds.length ? grounds[grounds.length >> 1] : 0;
-
-  const push = (px: number, py: number, ground: number, h: number, top: number, u: number, nx: number, ny: number, nz: number, kind: number, seed: number) => {
-    verts.push(px, py, ground, h, top, u, nx, ny, nz, kind, seed);
-    return verts.length / 11 - 1;
-  };
-
-  for (let i = 0; i < layer.length; i++) {
-    const f = layer.feature(i);
-    const p = f.properties as Record<string, string | number | boolean>;
-    const symbo = String(p.symbo ?? '');
-    if (FLAT.has(symbo)) continue;
-    const hRaw = typeof p.hauteur === 'number' ? p.hauteur : 0;
-    if (symbo === 'TOUR_MOULIN_SURF' && EIFFEL_BDTOPO_HEIGHTS.includes(hRaw)) continue; // tour Eiffel procédurale
-    const top = hRaw > 0 ? hRaw : (FALLBACK_HEIGHT[symbo] ?? 6);
-    const ground = typeof p.alti_sol === 'number' ? p.alti_sol : medianGround;
-    // les tours de bureaux (TOUR_MOULIN_SURF de plus de 40 m) ont des fenêtres, pas les clochers/moulins
-    const isTower = symbo === 'TOUR_MOULIN_SURF' && top > 40;
-    const kind = (PLAIN.has(symbo) && !isTower) || top < 4 ? KIND_PLAIN : KIND_WINDOWS;
-    const seed = hash01(ground * 10 + i, top);
-
-    const polygons = classifyRings(f.loadGeometry());
-    for (const poly of polygons) {
-      let rings = poly.map((r) => clipRing(r.map((pt) => [pt.x, pt.y] as [number, number]), ext)).filter((r) => r.length >= 3);
-      if (!rings.length) continue;
-      if (z <= FAR_Z) {
-        // niveau de détail lointain : petits bâtiments ignorés, contours simplifiés
-        if (ringArea(rings[0]) * mPerUnit * mPerUnit < FAR_MIN_AREA) continue;
-        rings = rings.map((r) => simplifyRing(r, FAR_SIMPLIFY / mPerUnit)).filter((r) => r.length >= 3);
-        if (!rings.length) continue;
-      }
-      // orientation de l'anneau extérieur → sens de la normale sortante
-      let area = 0;
-      const o = rings[0];
-      for (let k = 0; k < o.length; k++) {
-        const a = o[k], b = o[(k + 1) % o.length];
-        area += (b[0] - a[0]) * (a[1] + b[1]);
-      }
-      const flip = area < 0 ? 1 : -1;
-
-      // Murs
-      for (const ring of rings) {
-        for (let k = 0; k < ring.length; k++) {
-          const a = ring[k], b = ring[(k + 1) % ring.length];
-          const dx = b[0] - a[0], dy = b[1] - a[1];
-          const len = Math.hypot(dx, dy);
-          if (len < 1e-6) continue;
-          // arêtes créées par le découpage au bord de la tuile : pas de mur
-          if ((a[0] === 0 && b[0] === 0) || (a[0] === ext && b[0] === ext) || (a[1] === 0 && b[1] === 0) || (a[1] === ext && b[1] === ext)) continue;
-          const nx = (dy / len) * flip, ny = (-dx / len) * flip;
-          const lenM = len * mPerUnit;
-          const v0 = push(a[0], a[1], ground, -BURY, top, 0, nx, ny, 0, kind, seed);
-          push(b[0], b[1], ground, -BURY, top, lenM, nx, ny, 0, kind, seed);
-          push(b[0], b[1], ground, top, top, lenM, nx, ny, 0, kind, seed);
-          push(a[0], a[1], ground, top, top, 0, nx, ny, 0, kind, seed);
-          idx.push(v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3);
-        }
-      }
-      // Toit
-      const flat: number[] = [];
-      const holes: number[] = [];
-      for (let r = 0; r < rings.length; r++) {
-        if (r > 0) holes.push(flat.length / 2);
-        for (const pt of rings[r]) flat.push(pt[0], pt[1]);
-      }
-      const tri = earcut(flat, holes, 2);
-      const base = verts.length / 11;
-      for (let k = 0; k < flat.length; k += 2) push(flat[k], flat[k + 1], ground, top, top, 0, 0, 0, 1, KIND_ROOF, seed);
-      for (const t of tri) idx.push(base + t);
-    }
-  }
-  if (!idx.length) return null;
-
-  // Encodage compact : 20 octets par sommet
-  const nv = verts.length / 11;
-  const buf = new ArrayBuffer(nv * STRIDE);
-  const dv = new DataView(buf);
-  for (let v = 0; v < nv; v++) {
-    const o = v * 11, b = v * STRIDE;
-    dv.setInt16(b, Math.round(verts[o]), true);
-    dv.setInt16(b + 2, Math.round(verts[o + 1]), true);
-    dv.setUint16(b + 4, Math.max(0, Math.min(65535, Math.round(verts[o + 2] * 10 + 5000))), true); // sol (dm, décalé de 500 m)
-    dv.setInt16(b + 6, Math.round(verts[o + 3] * 10), true); // hauteur du sommet (dm)
-    dv.setInt16(b + 8, Math.round(verts[o + 4] * 10), true); // hauteur du bâtiment (dm)
-    dv.setUint16(b + 10, Math.min(65535, Math.round(verts[o + 5] * 10)), true); // abscisse le long du mur (dm)
-    dv.setInt8(b + 12, Math.round(verts[o + 6] * 127));
-    dv.setInt8(b + 13, Math.round(verts[o + 7] * 127));
-    dv.setInt8(b + 14, Math.round(verts[o + 8] * 127));
-    dv.setInt8(b + 15, verts[o + 9]);
-    dv.setUint8(b + 16, Math.round(verts[o + 10] * 255));
-  }
-  const indices = nv > 65535 ? new Uint32Array(idx) : new Uint16Array(idx);
-  return { vertices: buf, indices, count: idx.length };
 }
 
 // ---------------------------------------------------------------- shaders
@@ -298,6 +105,11 @@ out vec4 fragColor;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
+// créneau [a, b] lissé sur la taille d'un pixel (anticrénelage analytique)
+float band(float x, float a, float b, float w) {
+  return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x));
+}
+
 void main() {
   vec3 n = normalize(v_n);
   float diff = max(dot(n, u_sun), 0.0);
@@ -312,32 +124,42 @@ void main() {
     float emiss = 0.0;
     if (v_kind == 0 && v_h > 0.4 && v_h < v_top - 1.0) {
       float floorH = 3.2;
-      float fl = floor(v_h / floorH);
-      float fy = fract(v_h / floorH);
       float colW = 3.3;
-      float ci = floor(v_u / colW);
-      float fx = fract(v_u / colW);
+      float sy = v_h / floorH;
+      float sx = v_u / colW;
+      float fl = floor(sy);
+      float fy = fract(sy);
+      float ci = floor(sx);
+      float fx = fract(sx);
+      // taille d'un pixel en fraction de travée / d'étage
+      float wx = max(fwidth(sx), 1e-4) * 0.7;
+      float wy = max(fwidth(sy), 1e-4) * 0.7;
       bool ground = fl < 1.0 && v_top > 7.0;
-      bool win = ground ? (fx > 0.07 && fx < 0.93 && fy > 0.04 && fy < 0.8)
-                        : (fx > 0.29 && fx < 0.71 && fy > 0.16 && fy < 0.86);
-      if (win) {
-        float r = hash(vec2(ci + v_seed * 57.0, fl));
-        // vitre : reflet du ciel plus clair en haut, plus sombre en bas, variation par fenêtre
-        float grad = (fy - 0.16) / 0.7;
-        vec3 glass = u_glass * (0.55 + 0.35 * grad + 0.25 * r);
-        // volets / rideaux : une partie des fenêtres est plus sombre
-        if (hash(vec2(ci * 3.1, fl + v_seed * 17.0)) < 0.25) glass *= 0.55;
-        c = ground ? u_glass * 0.45 : glass;
-        float on = step(hash(vec2(ci * 1.7 + v_seed * 13.0, fl * 3.1)), 0.42);
-        emiss = u_night * on * (0.6 + 0.4 * r);
-        // encadrement : liseré clair autour de la vitre
-        float edge = min(min(fx - 0.29, 0.71 - fx), min(fy - 0.16, 0.86 - fy));
-        if (!ground && edge < 0.02) c = mix(c, wall * 1.08, 0.8);
-      } else if (!ground && fy < 0.05) {
-        c *= 0.86; // bandeau entre étages
-      } else if (!ground && fy > 0.86 && fy < 0.92 && fx > 0.25 && fx < 0.75) {
-        c *= 0.7; // appui / balcon filant
+      float win = ground ? band(fx, 0.07, 0.93, wx) * band(fy, 0.04, 0.8, wy)
+                         : band(fx, 0.29, 0.71, wx) * band(fy, 0.16, 0.86, wy);
+      float r = hash(vec2(ci + v_seed * 57.0, fl));
+      // vitre : reflet du ciel plus clair en haut, variation par fenêtre, volets plus sombres
+      vec3 glass = u_glass * (0.55 + 0.35 * clamp((fy - 0.16) / 0.7, 0.0, 1.0) + 0.25 * r);
+      if (hash(vec2(ci * 3.1, fl + v_seed * 17.0)) < 0.25) glass *= 0.55;
+      if (ground) glass = u_glass * 0.45;
+      // encadrement clair autour de la vitre
+      float frame = ground ? 0.0 : band(fx, 0.27, 0.73, wx) * band(fy, 0.14, 0.88, wy) - win;
+      // bandeau entre étages et appui / balcon filant
+      float shade = 1.0;
+      if (!ground) {
+        shade -= 0.14 * band(fy, -0.05, 0.05, wy);
+        shade -= 0.3 * band(fy, 0.88, 0.93, wy) * band(fx, 0.22, 0.78, wx);
       }
+      c = wall * shade;
+      c = mix(c, wall * 1.1, clamp(frame, 0.0, 1.0) * 0.8);
+      c = mix(c, glass, win);
+      float on = step(hash(vec2(ci * 1.7 + v_seed * 13.0, fl * 3.1)), 0.42);
+      emiss = u_night * on * (0.6 + 0.4 * r) * win;
+      // de loin, quand une fenêtre fait moins d'un pixel : teinte moyenne (pas de moiré)
+      float far = clamp((max(wx, wy) - 0.12) * 4.0, 0.0, 1.0);
+      vec3 avg = mix(wall * 0.94, u_glass * 0.7, ground ? 0.6 : 0.25);
+      c = mix(c, avg, far);
+      emiss = mix(emiss, u_night * 0.42 * 0.3, far);
     }
     // corniche sous le toit
     if (v_h > v_top - 0.6) c *= 0.82;
@@ -348,6 +170,143 @@ void main() {
   }
   fragColor = vec4(col, 1.0);
 }`;
+
+// Photos des toits : file globale (préchauffage + calque) qui respecte la limite de débit de l'IGN.
+// Au-delà d'une rafale, le serveur répond 429 : on limite le parallélisme et on réessaie avec un délai croissant.
+const ORTHO_PARALLEL = 10;
+const orthoCache = new Map<string, Promise<Blob | null>>();
+/** Priorités : 0 = destination d'un déplacement, 1 = toits visibles, 2 = passage en haute résolution */
+export const enum OrthoPriority { Destination = 0, Visible = 1, HiRes = 2 }
+const orthoWaiting: { prio: number; go: () => void }[] = [];
+let orthoActive = 0;
+
+async function withOrthoSlot<T>(prio: number, job: () => Promise<T>): Promise<T> {
+  if (orthoActive >= ORTHO_PARALLEL) await new Promise<void>((go) => orthoWaiting.push({ prio, go }));
+  orthoActive++;
+  try {
+    return await job();
+  } finally {
+    orthoActive--;
+    // on libère la requête en attente la plus prioritaire (la plus ancienne à priorité égale)
+    let best = -1;
+    for (let i = 0; i < orthoWaiting.length; i++) if (best < 0 || orthoWaiting[i].prio < orthoWaiting[best].prio) best = i;
+    if (best >= 0) orthoWaiting.splice(best, 1)[0].go();
+  }
+}
+
+async function downloadOrtho(url: string, prio: number): Promise<Blob | null> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const res = await withOrthoSlot(prio, () => fetch(url).catch(() => null));
+    if (res?.ok) return res.blob();
+    if (res && res.status !== 429 && res.status < 500) return null;
+    const retryAfter = Number(res?.headers.get('Retry-After'));
+    await new Promise((r) => setTimeout(r, retryAfter > 0 ? retryAfter * 1000 : 600 * 2 ** attempt));
+  }
+  return null;
+}
+
+function fetchOrtho(z: number, x: number, y: number, size: number, prio: number): Promise<Blob | null> {
+  const key = `${z}/${x}/${y}/${size}`;
+  let p = orthoCache.get(key);
+  if (!p) {
+    p = downloadOrtho(ORTHO_WMS(z, x, y, size), prio);
+    orthoCache.set(key, p);
+    p.then((blob) => { if (!blob) orthoCache.delete(key); }); // un échec n'est pas mis en cache
+    if (orthoCache.size > 300) orthoCache.delete(orthoCache.keys().next().value!);
+  }
+  return p;
+}
+
+type WantedTile = { z: number; x: number; y: number; d: number };
+type MercBounds = { ne: MercatorCoordinate; sw: MercatorCoordinate } | null;
+
+/** Tuiles à afficher autour d'un point : z16 près du centre, z14 plus loin, devant la caméra, triées par distance */
+function tilesAround(center: LngLat, bearing: number, bounds: MercBounds): WantedTile[] {
+    const mc = MercatorCoordinate.fromLngLat(center);
+    const mPerMerc = 1 / mc.meterInMercatorCoordinateUnits();
+    const out: { z: number; x: number; y: number; d: number }[] = [];
+    const nF = 2 ** FAR_Z;
+    const r = Math.ceil((FAR_RADIUS / mPerMerc) * nF) + 1;
+    const cx = Math.floor(mc.x * nF), cy = Math.floor(mc.y * nF);
+    // distance (m) du centre de la vue au rectangle de la tuile
+    const dist = (z: number, x: number, y: number) => {
+      const n = 2 ** z;
+      const dx = Math.max(x / n - mc.x, 0, mc.x - (x + 1) / n);
+      const dy = Math.max(y / n - mc.y, 0, mc.y - (y + 1) / n);
+      return Math.hypot(dx, dy) * mPerMerc;
+    };
+    // on ne charge que ce qui est devant la caméra (plus une marge de 800 m derrière le centre)
+    const b = (bearing * Math.PI) / 180;
+    const fwd = [Math.sin(b), -Math.cos(b)];
+    const ahead = (z: number, x: number, y: number) => {
+      const n = 2 ** z;
+      const tx = (x + 0.5) / n - mc.x, ty = (y + 0.5) / n - mc.y;
+      return (tx * fwd[0] + ty * fwd[1]) * mPerMerc > -800;
+    };
+    const visible = (z: number, x: number, y: number) => {
+      if (!bounds) return true;
+      const n = 2 ** z;
+      return (x + 1) / n >= bounds.sw.x && x / n <= bounds.ne.x && (y + 1) / n >= bounds.ne.y && y / n <= bounds.sw.y;
+    };
+    for (let x = cx - r; x <= cx + r; x++) {
+      for (let y = cy - r; y <= cy + r; y++) {
+        const d = dist(FAR_Z, x, y);
+        if (d > FAR_RADIUS || !ahead(FAR_Z, x, y) || !visible(FAR_Z, x, y)) continue;
+        if (d < NEAR_RADIUS) {
+          const k = 2 ** (NEAR_Z - FAR_Z);
+          for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) {
+            if (!visible(NEAR_Z, x * k + i, y * k + j)) continue;
+            out.push({ z: NEAR_Z, x: x * k + i, y: y * k + j, d: dist(NEAR_Z, x * k + i, y * k + j) });
+          }
+        } else out.push({ z: FAR_Z, x, y, d });
+      }
+    }
+    return out.sort((a, b2) => a.d - b2.d);
+  }
+
+/**
+ * Lance le téléchargement des tuiles proches d'un point avant même que la carte soit prête
+ * (elles arrivent dans le cache partagé et seront maillées dès l'ajout du calque).
+ */
+export function warmTiles(center: [number, number], bearing: number) {
+  const near = tilesAround(new LngLat(center[0], center[1]), bearing, null).filter((t) => t.z === NEAR_Z);
+  for (const t of near) fetchIgnTile(t.z, t.x, t.y).catch(() => {});
+  // photos des toits de toutes ces tuiles, en parallèle
+  for (const t of near) fetchOrtho(t.z, t.x, t.y, 1024, OrthoPriority.Destination);
+}
+
+// ---------------------------------------------------------------- workers
+
+class MeshPool {
+  private workers: { w: Worker; busy: number }[] = [];
+  private jobs = new Map<number, (m: BuiltMesh | null) => void>();
+  private nextId = 1;
+  constructor(n: number) {
+    for (let i = 0; i < n; i++) {
+      const w = new Worker(new URL('./meshWorker.ts', import.meta.url), { type: 'module' });
+      const slot = { w, busy: 0 };
+      w.onmessage = (e: MessageEvent<{ id: number; mesh?: BuiltMesh | null; error?: string }>) => {
+        slot.busy--;
+        const done = this.jobs.get(e.data.id);
+        this.jobs.delete(e.data.id);
+        done?.(e.data.mesh ?? null);
+      };
+      this.workers.push(slot);
+    }
+  }
+  build(data: ArrayBuffer, z: number, x: number, y: number) {
+    const slot = this.workers.reduce((a, b) => (b.busy < a.busy ? b : a));
+    const id = this.nextId++;
+    slot.busy++;
+    return new Promise<BuiltMesh | null>((resolve) => {
+      this.jobs.set(id, resolve);
+      slot.w.postMessage({ id, data, z, x, y }, [data]);
+    });
+  }
+  terminate() {
+    for (const s of this.workers) s.w.terminate();
+  }
+}
 
 // ---------------------------------------------------------------- calque
 
@@ -368,9 +327,38 @@ export class PhotoBuildingsLayer implements CustomLayerInterface {
   private tiles = new Map<string, TileMesh>();
   private pending = new Set<string>();
   private queue: { z: number; x: number; y: number; d: number }[] = [];
+  private prefetchQueue: { z: number; x: number; y: number; d: number }[] = [];
+  private orthoPending = 0;
+  private pool: MeshPool | null = null;
   private frame = 0;
+  private hiResLoads = 0;
+  private lastWanted: { z: number; x: number; y: number; d: number }[] = [];
   private look: BuildingLook | null = null;
   enabled = true;
+
+  /** État de chargement des tuiles proches (pour mesurer les temps d'apparition) */
+  status() {
+    const near = this.lastWanted.filter((w) => w.z === NEAR_Z);
+    const get = (w: { z: number; x: number; y: number }) => this.tiles.get(`${w.z}/${w.x}/${w.y}`);
+    return {
+      wanted: this.lastWanted.length,
+      near: near.length,
+      meshed: this.lastWanted.filter((w) => get(w)).length,
+      nearMeshed: near.filter((w) => get(w)).length,
+      nearOrtho: near.filter((w) => { const t = get(w); return t && (t.ortho || !t.vao); }).length,
+      nearHi: near.filter((w) => { const t = get(w); return t && (t.orthoHi || !t.vao || w.d >= HI_RES_RADIUS); }).length,
+    };
+  }
+
+  /** Reste-t-il des toits proches à passer en haute résolution ? (évite de redessiner la carte pour rien) */
+  needsHiRes() {
+    if (!this.enabled || this.map.getZoom() < MIN_ZOOM) return false;
+    return this.lastWanted.some((w) => {
+      if (w.z !== NEAR_Z || w.d >= HI_RES_RADIUS) return false;
+      const t = this.tiles.get(`${w.z}/${w.x}/${w.y}`);
+      return !!t && !!t.vao && !!t.ortho && !t.orthoHi && !t.orthoHiFailed;
+    });
+  }
 
   setLook(look: BuildingLook) {
     this.look = look;
@@ -393,6 +381,7 @@ export class PhotoBuildingsLayer implements CustomLayerInterface {
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'link');
     this.program = p;
+    this.pool = new MeshPool(WORKERS);
     for (const u of ['u_matrix', 'u_exag', 'u_ortho', 'u_hasOrtho', 'u_sun', 'u_light', 'u_ambient', 'u_diffuse', 'u_night',
       'u_wallA', 'u_wallB', 'u_wallC', 'u_roof', 'u_lit', 'u_glass']) this.loc[u] = gl.getUniformLocation(p, u);
   }
@@ -401,60 +390,33 @@ export class PhotoBuildingsLayer implements CustomLayerInterface {
     for (const t of this.tiles.values()) this.disposeTile(t);
     this.tiles.clear();
     if (this.program) this.gl.deleteProgram(this.program);
+    this.pool?.terminate();
   }
 
   // ---------- choix des tuiles à afficher
-  private wantedTiles() {
-    const c = this.map.getCenter();
-    const mc = MercatorCoordinate.fromLngLat(c);
-    const mPerMerc = 1 / mc.meterInMercatorCoordinateUnits();
-    const out: { z: number; x: number; y: number; d: number }[] = [];
-    const nF = 2 ** FAR_Z;
-    const r = Math.ceil((FAR_RADIUS / mPerMerc) * nF) + 1;
-    const cx = Math.floor(mc.x * nF), cy = Math.floor(mc.y * nF);
-    // distance (m) du centre de la vue au rectangle de la tuile
-    const dist = (z: number, x: number, y: number) => {
-      const n = 2 ** z;
-      const dx = Math.max(x / n - mc.x, 0, mc.x - (x + 1) / n);
-      const dy = Math.max(y / n - mc.y, 0, mc.y - (y + 1) / n);
-      return Math.hypot(dx, dy) * mPerMerc;
-    };
-    // on ne charge que ce qui est devant la caméra (plus une marge de 800 m derrière le centre)
-    const b = (this.map.getBearing() * Math.PI) / 180;
-    const fwd = [Math.sin(b), -Math.cos(b)];
-    const ahead = (z: number, x: number, y: number) => {
-      const n = 2 ** z;
-      const tx = (x + 0.5) / n - mc.x, ty = (y + 0.5) / n - mc.y;
-      return (tx * fwd[0] + ty * fwd[1]) * mPerMerc > -800;
-    };
-    // emprise visible (en mercator) : on écarte les tuiles hors du champ
-    const bounds = this.map.getBounds();
-    const ne = MercatorCoordinate.fromLngLat(bounds.getNorthEast());
-    const sw = MercatorCoordinate.fromLngLat(bounds.getSouthWest());
-    const visible = (z: number, x: number, y: number) => {
-      const n = 2 ** z;
-      return (x + 1) / n >= sw.x && x / n <= ne.x && (y + 1) / n >= ne.y && y / n <= sw.y;
-    };
-    for (let x = cx - r; x <= cx + r; x++) {
-      for (let y = cy - r; y <= cy + r; y++) {
-        const d = dist(FAR_Z, x, y);
-        if (d > FAR_RADIUS || !ahead(FAR_Z, x, y) || !visible(FAR_Z, x, y)) continue;
-        if (d < NEAR_RADIUS) {
-          const k = 2 ** (NEAR_Z - FAR_Z);
-          for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) {
-            if (!visible(NEAR_Z, x * k + i, y * k + j)) continue;
-            out.push({ z: NEAR_Z, x: x * k + i, y: y * k + j, d: dist(NEAR_Z, x * k + i, y * k + j) });
-          }
-        } else out.push({ z: FAR_Z, x, y, d });
-      }
+  private wantedTiles(center = this.map.getCenter(), bearing = this.map.getBearing(), cull = true) {
+    let bounds: MercBounds = null;
+    if (cull) {
+      const b = this.map.getBounds();
+      bounds = { ne: MercatorCoordinate.fromLngLat(b.getNorthEast()), sw: MercatorCoordinate.fromLngLat(b.getSouthWest()) };
     }
-    return out.sort((a, b2) => a.d - b2.d);
+    return tilesAround(center, bearing, bounds);
   }
 
   // ---------- chargement
+
+  /** Précharge les bâtiments proches d'une destination (appelé au début d'un flyTo) */
+  prefetch(center: [number, number], bearing: number) {
+    // téléchargements lancés tout de suite (HTTP/2) ; le maillage suit au rythme de la file
+    warmTiles(center, bearing);
+    const tiles = this.wantedTiles(new LngLat(center[0], center[1]), bearing, false);
+    this.prefetchQueue = tiles.filter((t) => t.z === NEAR_Z && !this.tiles.has(`${t.z}/${t.x}/${t.y}`));
+    this.pump();
+  }
+
   private pump() {
-    while (this.pending.size < MAX_FETCHES && this.queue.length) {
-      const t = this.queue.shift()!;
+    while (this.pending.size < MAX_MESH_FETCHES && (this.queue.length || this.prefetchQueue.length)) {
+      const t = (this.queue.length ? this.queue : this.prefetchQueue).shift()!;
       const key = `${t.z}/${t.x}/${t.y}`;
       if (this.tiles.has(key) || this.pending.has(key)) continue;
       this.pending.add(key);
@@ -464,17 +426,38 @@ export class PhotoBuildingsLayer implements CustomLayerInterface {
         this.map.triggerRepaint();
       });
     }
+    this.pumpOrtho();
+  }
+
+  /** Photos des toits : les tuiles les plus proches d'abord, après les maillages proches */
+  private pumpOrtho() {
+    if (this.orthoPending >= MAX_ORTHO_FETCHES) return;
+    const nearMissing = this.queue.some((t) => t.z === NEAR_Z);
+    const byKey = new Map(this.lastWanted.map((w) => [`${w.z}/${w.x}/${w.y}`, w.d]));
+    const candidates = [...this.tiles.values()]
+      .filter((t) => t.vao && !t.ortho && !t.orthoLoading && t.orthoFails < 2 && (!nearMissing || t.z === NEAR_Z))
+      .map((t) => ({ t, d: byKey.get(t.key) ?? Infinity }))
+      .sort((a, b) => a.d - b.d);
+    for (const { t } of candidates) {
+      if (this.orthoPending >= MAX_ORTHO_FETCHES) break;
+      this.orthoPending++;
+      this.loadOrtho(t, false).finally(() => {
+        this.orthoPending--;
+        this.pumpOrtho();
+      });
+    }
   }
 
   private async load(z: number, x: number, y: number, key: string) {
     const gl = this.gl;
-    const entry: TileMesh = { key, z, x, y, vao: null, vbo: null, ibo: null, count: 0, u32: false, ortho: null, lastUsed: this.frame };
+    const entry: TileMesh = { key, z, x, y, vao: null, vbo: null, ibo: null, count: 0, u32: false, ortho: null, orthoHi: false, orthoLoading: false, orthoFails: 0, orthoHiFailed: false, lastUsed: this.frame };
     try {
-      const res = await fetch(IGN_TILE(z, x, y));
-      if (!res.ok) { this.tiles.set(key, entry); return; }
-      const mesh = buildMesh(await res.arrayBuffer(), z, x, y);
+      const data = await fetchIgnTile(z, x, y);
+      const mesh = data.byteLength ? await this.pool!.build(data.slice(0), z, x, y) : null;
       if (mesh) {
         const vao = gl.createVertexArray();
+        const prevVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+        const prevBuf = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
         gl.bindVertexArray(vao);
         const vbo = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
@@ -488,10 +471,9 @@ export class PhotoBuildingsLayer implements CustomLayerInterface {
         gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 1, gl.UNSIGNED_SHORT, false, STRIDE, 10);
         gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.BYTE, false, STRIDE, 12);
         gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 1, gl.UNSIGNED_BYTE, false, STRIDE, 16);
-        gl.bindVertexArray(null);
-        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+        gl.bindVertexArray(prevVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, prevBuf);
         Object.assign(entry, { vao, vbo, ibo, count: mesh.count, u32: mesh.indices instanceof Uint32Array });
-        this.loadOrtho(entry);
       }
     } catch {
       // réseau : la tuile sera redemandée plus tard
@@ -501,37 +483,46 @@ export class PhotoBuildingsLayer implements CustomLayerInterface {
     this.evict();
   }
 
-  /** Mosaïque d'orthophotos (zoom tuile + 2, soit 4×4 images) collée en texture pour les toits */
-  private async loadOrtho(t: TileMesh) {
-    const k = 4;
-    const zo = t.z + 2;
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 256 * k;
-    const ctx = canvas.getContext('2d')!;
-    // fond neutre si une image d'orthophoto manque (404 hors couverture)
-    ctx.fillStyle = '#8f8a84';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const imgs = await Promise.all(Array.from({ length: k * k }, (_, i) => new Promise<HTMLImageElement | null>((resolve) => {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => resolve(img);
-      img.onerror = () => resolve(null);
-      img.src = ORTHO_TILE(zo, t.x * k + (i % k), t.y * k + Math.floor(i / k));
-    })));
-    imgs.forEach((img, i) => img && ctx.drawImage(img, (i % k) * 256, Math.floor(i / k) * 256));
+  /**
+   * Photo aérienne des toits : une image WMS par tuile, 1024 px, ou 2048 px de près
+   * (≈ 20 cm/px, résolution native IGN). Décodée hors du fil principal avec createImageBitmap.
+   */
+  private async loadOrtho(t: TileMesh, hi: boolean) {
+    if (t.orthoLoading) return;
+    t.orthoLoading = true;
+    let bitmap: ImageBitmap | null = null;
+    try {
+      const blob = await fetchOrtho(t.z, t.x, t.y, hi ? 2048 : 1024, hi ? OrthoPriority.HiRes : OrthoPriority.Visible);
+      if (blob) bitmap = await createImageBitmap(blob);
+    } catch {
+      bitmap = null;
+    }
+    if (!bitmap) {
+      t.orthoLoading = false;
+      if (hi) t.orthoHiFailed = true;
+      else t.orthoFails++;
+      return;
+    }
+    t.orthoLoading = false;
     if (!this.tiles.has(t.key) || !t.vao) return;
     const gl = this.gl;
     const tex = gl.createTexture();
     const prevTex = gl.getParameter(gl.TEXTURE_BINDING_2D);
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+    bitmap.close();
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    // filtrage anisotrope : toits nets même vus en biais
+    const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+    if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
     gl.bindTexture(gl.TEXTURE_2D, prevTex);
+    if (t.ortho) gl.deleteTexture(t.ortho);
     t.ortho = tex;
+    t.orthoHi = hi;
     this.map.triggerRepaint();
   }
 
@@ -557,6 +548,7 @@ export class PhotoBuildingsLayer implements CustomLayerInterface {
     if (!this.enabled || !this.program || !this.look || this.map.getZoom() < MIN_ZOOM) return;
     this.frame++;
     const wanted = this.wantedTiles();
+    this.lastWanted = wanted;
     this.queue = wanted.filter((t) => !this.tiles.has(`${t.z}/${t.x}/${t.y}`));
     this.pump();
 
@@ -608,6 +600,13 @@ export class PhotoBuildingsLayer implements CustomLayerInterface {
       const t = this.tiles.get(`${w.z}/${w.x}/${w.y}`);
       if (!t || !t.vao) continue;
       t.lastUsed = this.frame;
+      // de près, on passe la texture des toits à la résolution native
+      // (uniquement caméra immobile, 4 à la fois, pour ne pas saccader pendant les mouvements)
+      if (t.z === NEAR_Z && !t.orthoHi && !t.orthoHiFailed && !t.orthoLoading && t.ortho && w.d < HI_RES_RADIUS
+        && this.hiResLoads < 4 && !this.map.isMoving()) {
+        this.hiResLoads++;
+        this.loadOrtho(t, true).finally(() => { this.hiResLoads--; });
+      }
       const n = 2 ** t.z;
       const origin = new MercatorCoordinate(t.x / n, t.y / n, 0);
       const s = 1 / (n * 4096);
