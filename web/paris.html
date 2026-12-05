@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paris · Prochains passages</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@5.15.0/dist/maplibre-gl.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#1f2937;font:15px system-ui}#map{position:fixed;inset:0}aside{position:absolute;top:16px;left:16px;width:min(330px,calc(100% - 80px));padding:18px;background:white;border-radius:12px;box-shadow:0 6px 22px #19263738;max-height:85vh;overflow:auto}h1{font-size:21px;margin:0}p{margin:8px 0}label{display:inline-block;margin:4px 8px 4px 0}ul{padding-left:20px}a{color:#622d94}
+</style>
+</head>
+<body>
+<div id="map" aria-label="Carte des arrêts à Paris"></div>
+<aside>
+<h1>Paris · Prochains passages</h1>
+<p><a href="/">Voir l’animation du T6</a></p>
+<p id="status" role="status">Chargement…</p>
+<div id="modes" aria-label="Modes de transport"></div>
+<p id="selection">Sélectionne un arrêt pour voir les prochains passages.</p>
+<ul id="departures"></ul>
+</aside>
+<script>
+const labels = {metro:'Métro', bus:'Bus', tram:'Tram', rail:'RER et trains', other:'Autres lignes'};
+const colors = {metro:'#6744bd', bus:'#237d5f', tram:'#a1415b', rail:'#2464a2', other:'#576779'};
+const modeOf = mode => mode in labels ? mode : 'other';
+const enabled = new Set(Object.keys(labels));
+const empty = {type:'FeatureCollection',features:[]};
+const map = new maplibregl.Map({container:'map',style:'https://tiles.openfreemap.org/styles/bright',center:[2.35,48.8565],zoom:12,pitch:40});
+map.addControl(new maplibregl.NavigationControl(), 'top-right');
+let stops = new Map(), selected;
+const status = document.querySelector('#status');
+const list = document.querySelector('#departures');
+const caption = document.querySelector('#selection');
+
+function render() {
+  const features = [];
+  if (map.getSource('departures')) {
+    for (const [id, stop] of stops) {
+      const row = stop.calls.find(call => enabled.has(modeOf(call.mode)));
+      if (row) features.push({type:'Feature',geometry:{type:'Point',coordinates:[row.lon,row.lat]},
+        properties:{id,color:colors[modeOf(row.mode)]}});
+    }
+    map.getSource('departures').setData({type:'FeatureCollection',features});
+  }
+  list.replaceChildren();
+  if (!selected) return;
+  const stop = stops.get(selected);
+  caption.textContent = stop ? stop.name : 'Aucun passage prévu à cet arrêt.';
+  for (const row of stop?.calls ?? []) {
+    if (!enabled.has(modeOf(row.mode))) continue;
+    const li = document.createElement('li');
+    const when = new Date(row.departure * 1000).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Paris'});
+    li.textContent = labels[modeOf(row.mode)] + ' ' + row.line + ' · ' + when;
+    list.append(li);
+  }
+  if (!list.children.length && stop) caption.textContent += ' · Aucun passage dans les modes sélectionnés.';
+}
+
+for (const [mode, title] of Object.entries(labels)) {
+  const label = document.createElement('label');
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = true;
+  box.onchange = () => { if (box.checked) enabled.add(mode); else enabled.delete(mode); render(); };
+  label.append(box, title);
+  document.querySelector('#modes').append(label);
+}
+
+async function refresh() {
+  try {
+    const response = await fetch('/api/paris');
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    const next = new Map();
+    for (const row of data.departures) {
+      if (!next.has(row.id)) next.set(row.id, {name:row.name,calls:[]});
+      next.get(row.id).calls.push(row);
+    }
+    stops = next;
+    if (data.updatedAt) {
+      const age = Math.max(0, Math.floor((Date.now() / 1000 - data.updatedAt) / 60));
+      status.textContent = stops.size + ' points d’arrêt · Capture PRIM il y a ' + age + ' min'
+        + (age > 6 ? ' · données anciennes' : '');
+    } else {
+      status.textContent = 'En attente de la première capture PRIM.';
+    }
+    render();
+  } catch {
+    status.textContent = 'Les données ClickHouse sont momentanément indisponibles.';
+  }
+}
+
+map.on('load', () => {
+  map.addSource('departures',{type:'geojson',data:empty});
+  map.addLayer({id:'departures',type:'circle',source:'departures',paint:{
+    'circle-radius':['interpolate',['linear'],['zoom'],10,2,15,7],
+    'circle-color':['get','color'],'circle-stroke-width':1,'circle-stroke-color':'white'}});
+  map.on('click','departures',event => { selected=event.features[0].properties.id; render(); });
+  refresh();
+  setInterval(refresh,30000);
+});
+</script>
+</body>
+</html>

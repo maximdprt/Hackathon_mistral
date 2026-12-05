@@ -49,3 +49,43 @@ python3 app.py
 Ouvrir [la carte locale](http://127.0.0.1:8765). Le premier démarrage lit le ZIP et prépare le réseau T6. Pour utiliser un autre emplacement, ajouter `GTFS_ZIP=/chemin/IDFM-gtfs.zip` au fichier `.env`. Le fond OpenFreeMap et les services PRIM et Mistral nécessitent Internet.
 
 Définir `PRIM_KEY` pour les prévisions et les alertes, puis `MISTRAL_API_KEY` pour le bouton de résumé. Les positions violettes sont estimées à partir des passages PRIM. Les positions grises suivent les horaires du ZIP. La carte ne couvre que le T6 dans cette version.
+
+## ClickHouse partagé
+
+Renseigner dans le `.env` local `CLICKHOUSE_URL` (adresse HTTPS du service), `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` et `CLICKHOUSE_DATABASE=mobilite`. Le service de l'équipe a été joignable en HTTPS sur le port 443.
+
+```bash
+python3 import_clickhouse.py --check
+python3 import_clickhouse.py
+python3 import_clickhouse.py --prim
+```
+
+L'import stocke le ZIP original en blocs dans `gtfs_archives`, puis chaque fichier GTFS dans sa propre table `gtfs_*`. Les imports sont identifiés par la somme SHA-256 du ZIP et la vérification des lignes permet de reprendre les fichiers déjà chargés. Les tables GTFS conservent les valeurs source sous forme de chaînes, notamment les heures de service après minuit. La commande `--prim` enregistre une capture de la requête globale IDFM pour toutes les lignes couvertes. Elle peut être relancée au rythme autorisé par le quota PRIM.
+
+Pour une collecte continue, démarrer une seule instance du collecteur :
+
+```bash
+python3 import_clickhouse.py --watch-prim 180
+```
+
+Cette cadence représente jusqu’à 480 appels par jour pour le flux global. Vérifier la consommation et le quota sur PRIM si la cadence ou le nombre de collecteurs change. Tant que le processus tourne, chaque réponse est historisée dans ClickHouse.
+
+Les instantanés bruts sont dans `realtime_snapshots`. Les passages extraits sont dans `prim_calls` et conservent les références de ligne, de course et d’arrêt et les heures fournies par PRIM. Pour compter les lignes couvertes par mode dans le dernier instantané complet :
+
+```sql
+SELECT mode, uniqExact(line_ref) AS lignes, count() AS passages
+FROM mobilite.prim_calls FINAL
+WHERE snapshot_id = (
+    SELECT snapshot_id
+    FROM mobilite.realtime_snapshots
+    WHERE source = 'prim_estimated_timetable'
+    ORDER BY observed_at DESC
+    LIMIT 1
+)
+GROUP BY mode
+ORDER BY mode;
+```
+
+La carte locale reste sur le T6. La collecte globale alimente ClickHouse indépendamment de ce prototype. Le flux PRIM contient des prévisions de passage. La généralisation de l'animation exige de rattacher ces prévisions aux courses de chaque ligne et d'interpoler leur position sur les tracés.
+
+Ouvrir [la vue Paris](http://127.0.0.1:8765/paris) pour afficher les points d’arrêt avec des passages prévus dans l’heure sur Paris et sa proche couronne. Cette vue lit la dernière capture complète dans ClickHouse et permet de filtrer par mode. Elle localise les arrêts. Le suivi des trams en mouvement reste disponible sur la carte T6.
