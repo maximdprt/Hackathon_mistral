@@ -113,3 +113,7 @@ Le collecteur global `import_clickhouse.py --watch-prim 180` archive les répons
 Pour afficher un véhicule sans interpolation, il faut une source qui publie un identifiant véhicule, des coordonnées et l'heure de mesure, par exemple GTFS-RT VehiclePosition ou SIRI VehicleMonitoring. Avec le jeton du projet, les deux points d'accès testés ont répondu HTTP 403. La requête publique PRIM EstimatedTimetable renvoie des prévisions de passage. Elle alimente la carte des arrêts et le prototype d'estimation du T6. Le suivi mesuré sur Paris dépend d'un accès opérateur et des droits d'affichage correspondants.
 
 La vue Paris relie chaque prochain passage à une ligne. Son bouton Info trafic consulte les messages officiels de cette ligne via Navitia Info Trafic v2 et indique quand la source est indisponible. Les incidents et les positions viennent de sources distinctes.
+
+### Animation multimodale à Paris
+
+La vue `/paris` affiche les véhicules rapprochés avec suffisamment de confiance depuis le dernier instantané PRIM global. Le serveur lit les courses actives, les calendriers et les tracés dans ClickHouse, regroupe les rapprochements par ligne et projette les arrêts sur le bon tracé. Le navigateur anime ensuite selon la distance parcourue et l'heure de passage. Un clic sur un véhicule affiche son trajet et les messages officiels de la ligne. Les véhicules visibles sont des positions estimées. Une capture trop ancienne suspend le suivi et les correspondances ambiguës sont omises. La vue des arrêts reste disponible en cochant « Afficher les arrêts ».
