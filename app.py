@@ -375,6 +375,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(503, "Données Paris indisponibles")
                 return
             self.reply(json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        elif (match := re.fullmatch(r"/api/mobility-live/(paris|lyon|lille|toulouse|bordeaux|nantes|nice|montpellier|rennes)", path)):
+            from mobility_feeds import live_data
+            city = match[1]
+            payload, healthy, _ = cached(("Mobilité temps réel", city), 20, lambda: live_data(city, setting))
+            if not healthy:
+                self.send_error(503)
+                return
+            self.reply(json.dumps(payload, ensure_ascii=False).encode(), "application/json", compress=True)
+        elif path == "/api/mobility-feeds":
+            from mobility_feeds import status
+            payload, _, _ = cached("Flux mobilité", 60, lambda: status(setting))
+            self.reply(json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
         elif (match := re.fullmatch(r"/api/network/([a-z]+)", path)):
             from gzip import decompress
             asset = ROOT / "web/networks" / (match[1] + ".json.gz")

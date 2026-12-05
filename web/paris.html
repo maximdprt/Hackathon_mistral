@@ -55,10 +55,15 @@ header .brand-mark{margin-right:9px}
 <div id="routes" aria-label="Lignes du réseau"></div>
 <label><input id="show-stops" type="checkbox"> Afficher les arrêts</label></section>
 <section class="panel"><h2>Circulation</h2><p id="vehicles-status" role="status">Chargement des véhicules…</p>
-<p class="note">Positions estimées à partir des passages PRIM.</p><p id="status" role="status"></p></section>
+<p class="note">Positions estimées à partir des passages PRIM.</p><p id="status" role="status"></p>
+<details id="live-details"><summary>Prochains passages et alertes</summary><ul id="live-items"></ul></details></section>
 <section class="panel"><h2>Suivi</h2><p id="selection">Sélectionne une ligne ou un véhicule sur la carte.</p>
 <button type="button" id="follow" aria-pressed="false" hidden>Suivre ce véhicule</button>
 <ul id="departures"></ul><section id="traffic" aria-live="polite"></section></section>
+<details id="mobility-feeds">
+<summary>Départs, retards, vélos et vols</summary>
+<ul id="feed-status" aria-live="polite"></ul>
+</details>
 </aside>
 <nav id="views" role="tablist" aria-label="Vues de Paris en lignes">
   <button id="map-tab" type="button" role="tab" aria-selected="true">Carte</button>
@@ -173,6 +178,24 @@ header .brand-mark{margin-right:9px}
   };
 }
 
+const feedPanel = document.querySelector('#mobility-feeds');
+feedPanel.addEventListener('toggle', async () => {
+  if (!feedPanel.open) return;
+  const list = document.querySelector('#feed-status');
+  list.textContent = 'Vérification des flux…';
+  try {
+    const response = await fetch('/api/mobility-feeds');
+    if (!response.ok) throw new Error();
+    const feeds = await response.json();
+    list.replaceChildren(...feeds.map(({name,detail}) => {
+      const row = document.createElement('li');
+      row.textContent = name + ' · ' + detail;
+      return row;
+    }));
+  } catch {
+    list.textContent = 'État des flux indisponible.';
+  }
+});
 const labels = {metro:'Métro', bus:'Bus', tram:'Tram', rail:'RER et trains', other:'Autres lignes'};
 const colors = {metro:'#6744bd', bus:'#237d5f', tram:'#a1415b', rail:'#2464a2', other:'#576779'};
 const modeOf = mode => Object.hasOwn(labels, mode) ? mode : 'other';
@@ -204,6 +227,7 @@ const tramCars = [
 const point = (coordinates, properties) => ({type:'Feature',geometry:{type:'Point',coordinates},properties});
 const collection = features => ({type:'FeatureCollection',features});
 
+let feedRequest = 0;
 let network = [], focusLine, city = 'paris', cityBounds, cityRequest = 0;
 const cities = {
   lyon:['Lyon',[4.66,45.64,5,45.86]], lille:['Lille',[2.89,50.51,3.26,50.75]],
@@ -223,6 +247,7 @@ async function loadCity(next){
     const data = await response.json();
     if (request !== cityRequest) return;
     city = next;
+    map.getSource('mobility-live').setData(empty);
     cityBounds = cities[city]?.[1];
     network = data.features.sort((a,b)=>Object.keys(labels).indexOf(a.properties.mode)-Object.keys(labels).indexOf(b.properties.mode)
       || a.properties.line.localeCompare(b.properties.line,'fr',{numeric:true}));
@@ -230,13 +255,14 @@ async function loadCity(next){
     for(const {properties:p} of network) palette.set(p.id,p.color);
     document.querySelector('#show-stops').disabled = city !== 'paris';
     if(city !== 'paris'){
-      vehicleStatus.textContent = 'Tracés GTFS · suivi des véhicules disponible à Paris';
+      vehicleStatus.textContent = 'Chargement des positions publiées…';
       status.textContent = 'Certains tracés relient les arrêts du GTFS.';
     } else {
       refresh();
     }
     chooseLine(null);
     render();
+    reloadMobility();
     if(request>1) fitCity();
   } catch {
     if(request !== cityRequest) return;
@@ -246,6 +272,39 @@ async function loadCity(next){
 }
 const palette = new Map();
 const lineColor = row => palette.get(row.line_id) || colors[modeOf(row.mode)];
+async function reloadMobility(){
+  const target = city;
+  const request = ++feedRequest;
+  const list = document.querySelector('#live-items');
+  try {
+    const response = await fetch('/api/mobility-live/'+target);
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (request !== feedRequest) return;
+    const items = data.positions.map(v => point(v.coordinates,{id:v.id, line:v.line || '', kind:'vehicle'}));
+    for (const bike of data.bikes) items.push(point(bike.coordinates, {...bike, kind:'bike'}));
+    map.getSource('mobility-live').setData(collection(items));
+    if (target !== 'paris') vehicleStatus.textContent = data.positions.length
+      ? data.positions.length + ' véhicules · positions opérateur'
+      : data.errors.length ? 'Flux opérateur partiellement indisponible' : 'Aucune position opérateur disponible actuellement';
+    const rows = [...data.alerts];
+    for (const stop of data.departures.slice(0,12)){
+      const time = new Intl.DateTimeFormat('fr-FR',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Paris'}).format(stop.time*1000);
+      const delay = stop.delay == null ? '' : ' · écart '+Math.round(stop.delay/60)+' min';
+      rows.push(time+' · '+(stop.line || 'Course')+' · arrêt '+stop.stop+delay);
+    }
+    list.replaceChildren(...(rows.length ? rows : ['Aucun passage ou message disponible']).map(value=>{
+      const li = document.createElement('li');
+      li.textContent=value;
+      return li;
+    }));
+  } catch {
+    if(request !== feedRequest) return;
+    map.getSource('mobility-live').setData(empty);
+    if(target !== 'paris') vehicleStatus.textContent = 'Flux opérateur indisponible';
+  }
+}
+
 function drawNetwork(){
   const available = network.filter(f => enabled.has(f.properties.mode));
   const search = document.querySelector('#search').value.trim().toLowerCase();
@@ -620,12 +679,26 @@ map.on('load', () => {
   map.addLayer({id:'network',type:'line',source:'network',
     layout:{'line-join':'round','line-cap':'round','line-sort-key':['case',['==',['get','mode'],'bus'],0,1]},
     paint:{'line-color':['get','color'],'line-width':['interpolate',['linear'],['zoom'],10,['case',['==',['get','mode'],'bus'],.65,2],15,['case',['==',['get','mode'],'bus'],2.4,5]]}});
+  map.addSource('mobility-live',{type:'geojson',data:empty});
+  map.addLayer({id:'mobility-live',type:'circle',source:'mobility-live',paint:{
+    'circle-radius':['case',['==',['get','kind'],'bike'],5,6],
+    'circle-color':['case',['==',['get','kind'],'bike'],'#008779','#ff671e'],
+    'circle-stroke-width':1.5,'circle-stroke-color':'white'
+  }});
+  map.on('click','mobility-live', event => {
+    const feature = event.features[0];
+    const p = feature.properties;
+    const description = p.kind === 'bike' ? p.name+' · '+p.available+' vélos · '+p.docks+' places'
+      : 'Position publiée · '+(p.line ? 'ligne '+p.line : 'véhicule '+p.id);
+    new maplibregl.Popup().setLngLat(feature.geometry.coordinates).setText(description).addTo(map);
+  });
+  setInterval(reloadMobility,20000);
   const citySelector = document.querySelector('#city');
   for(const [id,[name]] of Object.entries(cities)) citySelector.add(new Option(name,id));
   citySelector.onchange = () => loadCity(citySelector.value);
   loadCity('paris');
   map.on('click','network',event=>{
-    if(map.queryRenderedFeatures(event.point,{layers:['vehicles','vehicle-icons','vehicle-models','vehicle-labels','departures']}).length) return;
+    if(map.queryRenderedFeatures(event.point,{layers:['vehicles','vehicle-icons','vehicle-models','vehicle-labels','departures','mobility-live']}).length) return;
     chooseLine(event.features[0].properties);
   });
   map.addSource('selected-line',{type:'geojson',data:empty});
