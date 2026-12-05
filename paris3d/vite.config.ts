@@ -11,9 +11,9 @@ export default defineConfig({
     // L'assistant vérifie que Origin == Host : on présente la requête comme venant du serveur cible.
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8765',
+        target: process.env.API_TARGET ?? 'http://127.0.0.1:8765',
         changeOrigin: true,
-        configure: (proxy) => proxy.on('proxyReq', (req) => req.setHeader('Origin', 'http://127.0.0.1:8765')),
+        configure: (proxy) => proxy.on('proxyReq', (req) => req.setHeader('Origin', process.env.API_TARGET ?? 'http://127.0.0.1:8765')),
       },
     },
   },

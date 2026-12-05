@@ -1,9 +1,13 @@
 // Panneau : Carte / Assistant (chat façon LLM) / Alertes.
-// - Assistant : réponse de l'agent transport de Clément (Mistral + itinéraires PRIM, POST /api/paris/chat)
-//   et, si la demande est un trajet de notre graphe, les 3 trajets calculés sur les temps PRÉVUS
-//   (POST /api/trip/plan) avec validation humaine obligatoire (POST /api/trip/approve).
-// - Alertes : Info trafic PRIM de toutes les lignes (GET /api/alerts/<line_id>).
+// - Assistant : un seul moteur (POST /api/paris/chat). Mistral comprend la demande, le calculateur PRIM
+//   donne les trajets (tracés réels, temps réel), l'historique ClickHouse leur fiabilité (arrivée au pire q90).
+//   Texte et cartes viennent des mêmes données. Validation humaine signée (POST /api/paris/trip/approve),
+//   puis la carte suit la rame à prendre.
+// - Alertes : Info trafic PRIM de toutes les lignes en un appel (GET /api/alerts), résumé Mistral
+//   (GET /api/alerts/summary), clic sur une ligne → surlignée sur la carte.
 import type * as maplibregl from 'maplibre-gl';
+import type { Board, Transport } from './transport';
+import { boundsOf, mapPadding } from './layout';
 
 type Role = 'user' | 'assistant';
 const $ = (s: string) => document.querySelector(s) as HTMLElement;
@@ -37,11 +41,21 @@ function markdown(text: string) {
   return out.join('');
 }
 
-interface TripSegment { from: string; to: string; line: string; color: string; minutes: number; coords: [number, number][] }
-interface TripOption { label: string; lines: string[]; transfers: number; arrival_q50: string; arrival_q90: string; occupancy: number; segments: TripSegment[] }
-interface TripPlan { error?: string; options: TripOption[]; recommended: number; justification: string; approval_token: string; forecast_model: string; params: { origin_name: string; destination_name: string } }
+interface Stop { id: string; name: string; coord: [number, number] | null }
+interface Reliability { kind: 'delay' | 'headway'; q50: number; q90: number; spread: number; samples: number; window: string }
+interface PtLeg { type: 'pt'; mode: string; line: string; line_id: string | null; color: string; direction: string; from: Stop; to: Stop;
+  departure: number; arrival: number; coords: [number, number][]; reliability?: Reliability }
+interface WalkLeg { type: 'walk'; duration: number; coords: [number, number][] }
+interface TripOption { title: string; tags: string[]; departure: number; arrival: number; arrival_q90: number; margin: number;
+  transfers: number; walking: number; legs: (PtLeg | WalkLeg)[]; reliability_unknown: string[] }
+interface TripPlan { options: TripOption[]; recommended: number; justification: string; reliability_note: string;
+  approval_token: string; origin_name: string; destination_name: string }
+interface ChatReply { answer: string; trip: TripPlan | null; lines: string[] }
 
-export function setupChat(map: maplibregl.Map) {
+const hhmm = (t: number) => new Date(t * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }).replace(':', 'h');
+const walkText = (s: number) => (s < 30 ? 'sans marche' : `${Math.max(1, Math.round(s / 60))} min à pied`);
+
+export function setupChat(map: maplibregl.Map, transport: Transport) {
   const log = $('#chat-log');
   const welcome = $('#chat-welcome');
   const q = $('#chat-q') as HTMLTextAreaElement;
@@ -60,19 +74,38 @@ export function setupChat(map: maplibregl.Map) {
   };
   const scroll = () => log.scrollTo({ top: log.scrollHeight, behavior: 'smooth' });
 
+  /** Trajet sur la carte : tracés réels PRIM, couleur de chaque ligne, marche en pointillés. */
   const drawRoute = (opt: TripOption | null) => {
+    const features: GeoJSON.Feature[] = (opt?.legs ?? []).filter((l) => l.coords.length >= 2).map((l) => ({
+      type: 'Feature', geometry: { type: 'LineString', coordinates: l.coords },
+      properties: { color: l.type === 'pt' ? l.color : '#5b6475', walk: l.type === 'walk' } }));
+    const data: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features };
     const src = map.getSource('chat-route') as maplibregl.GeoJSONSource | undefined;
-    const data: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: (opt?.segments ?? []).map((s) => ({
-      type: 'Feature', geometry: { type: 'LineString', coordinates: s.coords }, properties: { color: s.color } })) };
     if (!src) {
       map.addSource('chat-route', { type: 'geojson', data });
-      map.addLayer({ id: 'chat-route-casing', type: 'line', source: 'chat-route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': 12 } });
-      map.addLayer({ id: 'chat-route', type: 'line', source: 'chat-route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 7 } });
+      map.addLayer({ id: 'chat-route-casing', type: 'line', source: 'chat-route', filter: ['!', ['get', 'walk']],
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': 12 } });
+      map.addLayer({ id: 'chat-route', type: 'line', source: 'chat-route', filter: ['!', ['get', 'walk']],
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 7 } });
+      map.addLayer({ id: 'chat-route-walk', type: 'line', source: 'chat-route', filter: ['get', 'walk'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 4, 'line-dasharray': [0.6, 1.6] } });
     } else src.setData(data);
-    if (opt) {
-      const lons = opt.segments.flatMap((s) => s.coords.map((c) => c[0])), lats = opt.segments.flatMap((s) => s.coords.map((c) => c[1]));
-      map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: { top: 80, bottom: 80, left: 460, right: 80 }, pitch: 45, duration: 1400 });
-    }
+    const bounds = opt ? boundsOf(opt.legs.flatMap((l) => l.coords)) : null;
+    if (bounds) map.fitBounds(bounds, { padding: mapPadding(60), pitch: 45, duration: 1400, maxZoom: 16 });
+  };
+
+  const linePills = (o: TripOption) => o.legs.filter((l): l is PtLeg => l.type === 'pt')
+    .map((l) => `<span class="pill" style="background:${esc(l.color)}" title="${esc(l.direction)}">${esc(l.line)}</span>`).join('<span class="sep">›</span>');
+
+  const reliabilityText = (o: TripOption) => {
+    const parts = o.legs.filter((l): l is PtLeg => l.type === 'pt' && !!l.reliability).map((l) => {
+      const r = l.reliability!;
+      return r.kind === 'delay'
+        ? `${esc(l.line)} : retard médian ${Math.round(r.q50 / 60)} min, q90 ${Math.round(r.q90 / 60)} min`
+        : `${esc(l.line)} : un passage toutes les ${Math.round(r.q50 / 60)} min (q90 ${Math.round(r.q90 / 60)} min)`;
+    });
+    if (o.reliability_unknown.length) parts.push(`${o.reliability_unknown.map(esc).join(', ')} : pas d’historique`);
+    return parts.join(' · ');
   };
 
   const tripBlock = (plan: TripPlan, parent: HTMLElement) => {
@@ -80,17 +113,16 @@ export function setupChat(map: maplibregl.Map) {
     const box = document.createElement('div');
     box.className = 'trips';
     const rec = plan.options[plan.recommended];
-    box.innerHTML = `<div class="trips-head">Trajets calculés · ${esc(plan.params.origin_name)} → ${esc(plan.params.destination_name)}</div>
-      <p class="trips-sum">Arrivée prévue <strong>${rec.arrival_q50}</strong>, au pire <strong>${rec.arrival_q90}</strong>.</p>`;
-    const titles = ['Le plus rapide', 'Le plus fiable', 'Le moins bondé'];
+    box.innerHTML = `<div class="trips-head">Trajets PRIM · ${esc(plan.origin_name)} → ${esc(plan.destination_name)}</div>
+      <p class="trips-sum">Arrivée prévue <strong>${hhmm(rec.arrival)}</strong>, au pire <strong>${hhmm(rec.arrival_q90)}</strong>.</p>`;
     const cards = plan.options.map((o, i) => {
       const c = document.createElement('button');
       c.type = 'button';
       c.className = `trip${i === selected ? ' sel' : ''}`;
-      const occ = Math.round(o.occupancy * 100);
-      c.innerHTML = `<div class="trip-top"><span>${titles[i] ?? esc(o.label)}</span>${i === plan.recommended ? '<span class="tag">⭐ Recommandé</span>' : ''}</div>
-        <div class="trip-meta">${o.arrival_q50} · au pire ${o.arrival_q90} · ${o.transfers} corresp. · <span class="occ ${occ < 50 ? 'g' : occ < 75 ? 'o' : 'r'}">${occ} %</span></div>
-        <div class="trip-lines">${o.lines.map((l) => `<span class="pill" style="background:${(o.segments.find((s) => s.line === l) ?? { color: '#888' }).color}">${esc(l)}</span>`).join('<span class="sep">›</span>')}</div>`;
+      c.innerHTML = `<div class="trip-top"><span>${esc(o.title)}</span>${i === plan.recommended ? '<span class="tag">⭐ Recommandé</span>' : ''}</div>
+        <div class="trip-meta">${hhmm(o.departure)} → ${hhmm(o.arrival)} · au pire ${hhmm(o.arrival_q90)} · ${o.transfers} corresp. · ${walkText(o.walking)}</div>
+        <div class="trip-lines">${linePills(o)}</div>
+        <div class="trip-rel">${reliabilityText(o)}</div>`;
       c.addEventListener('click', () => { selected = i; cards.forEach((x, j) => x.classList.toggle('sel', j === i)); drawRoute(o); });
       return c;
     });
@@ -100,27 +132,43 @@ export function setupChat(map: maplibregl.Map) {
     why.textContent = plan.justification;
     const actions = document.createElement('div');
     actions.className = 'trip-actions';
-    actions.innerHTML = '<button type="button" class="ok">✅ Valider et embarquer</button><button type="button" class="ko">Refuser</button>';
+    actions.innerHTML = '<button type="button" class="ok">✅ Valider et suivre ma rame</button><button type="button" class="ko">Refuser</button>';
     const note = document.createElement('p');
     note.className = 'trips-note';
-    note.textContent = `Prévisions : ${plan.forecast_model}. Rien ne démarre sans ta validation.`;
+    note.textContent = `${plan.reliability_note} Rien ne démarre sans ta validation.`;
     box.append(why, actions, note);
     const decide = async (yes: boolean) => {
-      actions.querySelectorAll('button').forEach((b) => ((b as HTMLButtonElement).disabled = true));
+      const buttons = [...actions.querySelectorAll('button')] as HTMLButtonElement[];
+      buttons.forEach((b) => (b.disabled = true));
+      const done = document.createElement('p');
+      done.className = 'trips-done';
       try {
-        const res = await (await fetch('/api/trip/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token: plan.approval_token, option: selected, approved: yes }) })).json();
-        const done = document.createElement('p');
-        done.className = 'trips-done';
-        done.textContent = res.error ? res.error : yes ? `Trajet validé : ${plan.options[selected].lines.join(' › ')}, arrivée prévue ${plan.options[selected].arrival_q50}. Bon voyage !` : 'Trajet refusé, rien n’a été lancé.';
-        box.append(done);
-        if (!yes) drawRoute(null);
-      } catch { status.textContent = 'Validation impossible, serveur indisponible.'; }
+        const res = await fetch('/api/paris/trip/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: plan.approval_token, option: selected, approved: yes }) });
+        const data = res.ok ? ((await res.json()) as { status?: string; error?: string; board?: Board }) : { error: 'Serveur indisponible.' };
+        if (data.error || (yes && !data.board)) {
+          done.textContent = data.error ?? 'Validation impossible.';
+          buttons.forEach((b) => (b.disabled = false));
+        } else if (!yes) {
+          done.textContent = 'Trajet refusé, rien n’a été lancé.';
+          drawRoute(null);
+        } else {
+          done.textContent = 'Trajet validé. Je cherche ta rame sur la carte…';
+          box.append(done);
+          scroll();
+          done.textContent = `Trajet validé. ${await transport.followJourney(data.board!)}`;
+        }
+      } catch {
+        done.textContent = 'Validation impossible, serveur indisponible.';
+        buttons.forEach((b) => (b.disabled = false));
+      }
+      if (!done.isConnected) box.append(done);
       scroll();
     };
     (actions.querySelector('.ok') as HTMLButtonElement).onclick = () => void decide(true);
     (actions.querySelector('.ko') as HTMLButtonElement).onclick = () => void decide(false);
     parent.append(box);
+    transport.clearHighlight();
     drawRoute(plan.options[selected]);
   };
 
@@ -136,20 +184,24 @@ export function setupChat(map: maplibregl.Map) {
     const { body } = row('assistant');
     body.innerHTML = '<span class="dots"><i></i><i></i><i></i></span>';
     scroll();
-    const assistant = fetch('/api/paris/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify([...history.slice(-6), user]) }).then((r) => (r.ok ? r.json() : Promise.reject(r.status)));
-    const trip = fetch('/api/trip/plan', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: content }) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-    const [a, t] = await Promise.allSettled([assistant, trip]);
-    body.innerHTML = '';
-    if (a.status === 'fulfilled') {
-      const answer = String((a.value as { answer: string }).answer ?? '');
-      history.push(user, { role: 'assistant', content: answer.slice(0, 3000) });
+    try {
+      const res = await fetch('/api/paris/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify([...history.slice(-6), user]) });
+      if (!res.ok) throw new Error(String(res.status));
+      const reply = (await res.json()) as ChatReply;
+      const answer = String(reply.answer ?? '');
+      history.push(user, { role: 'assistant', content: answer.slice(0, 3000) || '…' });
       body.innerHTML = markdown(answer);
+      if (reply.trip?.options?.length) tripBlock(reply.trip, body);
+      else if (reply.lines?.length) {
+        // Pas de trajet : on surligne sur la carte les lignes dont parle la réponse
+        drawRoute(null);
+        transport.highlightLines(reply.lines);
+      }
+      if (!body.innerHTML) body.innerHTML = '<p>Je n’ai pas pu répondre pour le moment. Réessaie dans un instant.</p>';
+    } catch {
+      body.innerHTML = '<p>L’assistant est momentanément indisponible. Réessaie dans un instant.</p>';
     }
-    const plan = t.status === 'fulfilled' ? (t.value as TripPlan | null) : null;
-    if (plan && !plan.error && plan.options?.length) tripBlock(plan, body);
-    if (!body.innerHTML) body.innerHTML = '<p>Je n’ai pas pu répondre pour le moment. Réessaie dans un instant.</p>';
     status.textContent = defaultStatus;
     send.disabled = false;
     scroll();
@@ -168,77 +220,104 @@ export function setupChat(map: maplibregl.Map) {
     log.replaceChildren(welcome);
     welcome.hidden = false;
     drawRoute(null);
+    transport.clearHighlight();
     status.textContent = defaultStatus;
     q.focus();
   });
 }
 
 // ---------------- Alertes : Info trafic de toutes les lignes ferrées et tram ----------------
-interface LineInfo { id: string; line: string; mode: string; color: string }
+interface AlertItem { text: string; kind: 'sev' | 'work' | 'access' | 'info'; label: string; effect: string }
+interface LineAlerts { id: string; line: string; mode: string; color: string; alerts: AlertItem[]; available: boolean }
 const MODE_ORDER: Record<string, number> = { metro: 0, rail: 1, tram: 2 };
 const MODE_LABEL: Record<string, string> = { metro: 'Métro', rail: 'RER / Train', tram: 'Tram' };
+const KIND_ORDER: Record<string, number> = { sev: 0, work: 1, info: 2, access: 3 };
 
-function kind(text: string) {
-  const t = text.toLowerCase();
-  if (/interrompu|suspendu|ferm|bloqu|accident|incident/.test(t)) return { cls: 'sev', label: 'Perturbation' };
-  if (/travaux|chantier/.test(t)) return { cls: 'work', label: 'Travaux' };
-  if (/ascenseur|escalier|escalator/.test(t)) return { cls: 'info', label: 'Accessibilité' };
-  return { cls: 'info', label: 'Info' };
-}
-
-export function setupAlerts() {
+export function setupAlerts(transport: Transport) {
   const list = $('#alerts-list');
   const status = $('#alerts-status');
   const count = $('#alert-count');
-  let lines: LineInfo[] | null = null;
   let loading = false;
   let loadedAt = 0;
+  let summaryRequest = 0;
 
-  const loadLines = async () => {
-    if (lines) return lines;
-    const data = (await (await fetch('/api/paris/network')).json()) as GeoJSON.FeatureCollection;
-    const seen = new Map<string, LineInfo>();
-    for (const f of data.features) {
-      const p = f.properties as Record<string, string>;
-      if (!(p.mode in MODE_ORDER) || seen.has(p.id)) continue;
-      seen.set(p.id, { id: p.id, line: p.line, mode: p.mode, color: p.color });
-    }
-    lines = [...seen.values()].sort((a, b) => MODE_ORDER[a.mode] - MODE_ORDER[b.mode] || a.line.localeCompare(b.line, 'fr', { numeric: true }));
-    return lines;
-  };
+  const worst = (r: LineAlerts) => Math.min(4, ...r.alerts.map((a) => KIND_ORDER[a.kind] ?? 2));
 
-  const render = (results: { info: LineInfo; alerts: string[] }[]) => {
-    const withAlerts = results.filter((r) => r.alerts.length);
-    const calm = results.filter((r) => !r.alerts.length);
-    const severe = withAlerts.filter((r) => r.alerts.some((a) => kind(a).cls === 'sev')).length;
-    count.textContent = String(withAlerts.length);
-    count.hidden = !withAlerts.length;
+  const render = (lines: LineAlerts[]) => {
+    const withAlerts = lines.filter((r) => r.alerts.length);
+    const calm = lines.filter((r) => !r.alerts.length && r.available);
+    const unknown = lines.filter((r) => !r.alerts.length && !r.available);
+    const severe = withAlerts.filter((r) => r.alerts.some((a) => a.kind === 'sev')).length;
+    const works = withAlerts.filter((r) => r.alerts.some((a) => a.kind === 'work')).length;
+    const flagged = withAlerts.filter((r) => r.alerts.some((a) => a.kind === 'sev' || a.kind === 'work')).length;
+    count.textContent = String(flagged);
+    count.hidden = !flagged;
     list.replaceChildren();
     const summary = document.createElement('div');
     summary.className = 'alerts-summary';
-    summary.innerHTML = `<div><b>${calm.length}</b><span>lignes sans alerte</span></div><div><b>${withAlerts.length}</b><span>lignes avec info</span></div><div class="${severe ? 'hot' : ''}"><b>${severe}</b><span>perturbations</span></div>`;
-    list.append(summary);
-    for (const r of withAlerts.sort((a, b) => Number(b.alerts.some((x) => kind(x).cls === 'sev')) - Number(a.alerts.some((x) => kind(x).cls === 'sev')))) {
+    summary.innerHTML = `<div class="${severe ? 'hot' : ''}"><b>${severe}</b><span>lignes perturbées</span></div><div><b>${works}</b><span>lignes en travaux</span></div><div><b>${calm.length + withAlerts.length - flagged}</b><span>trafic normal</span></div>`;
+    const ai = document.createElement('div');
+    ai.className = 'alerts-ai';
+    ai.innerHTML = '<span class="label">✦ Résumé Mistral</span><p class="small muted">Analyse des perturbations en cours…</p>';
+    list.append(summary, ai);
+    void loadSummary(ai);
+    const sorted = [...withAlerts].sort((a, b) => worst(a) - worst(b) || MODE_ORDER[a.mode] - MODE_ORDER[b.mode]
+      || a.line.localeCompare(b.line, 'fr', { numeric: true }));
+    for (const r of sorted) {
       const card = document.createElement('details');
       card.className = 'alert-card';
-      card.open = r.alerts.some((a) => kind(a).cls === 'sev');
+      card.open = r.alerts.some((a) => a.kind === 'sev');
       const sum = document.createElement('summary');
-      sum.innerHTML = `<span class="pill" style="background:${r.info.color}">${esc(r.info.line)}</span><span class="name">${MODE_LABEL[r.info.mode]} ${esc(r.info.line)}</span><span class="n">${r.alerts.length}</span>`;
-      card.append(sum);
+      const access = r.alerts.filter((a) => a.kind === 'access').length;
+      const main = r.alerts.length - access;
+      sum.innerHTML = `<span class="pill" style="background:${esc(r.color)}">${esc(r.line)}</span><span class="name">${MODE_LABEL[r.mode] ?? ''} ${esc(r.line)}</span>`
+        + `<span class="n" title="${main} perturbation(s) ou travaux, ${access} info(s) accessibilité">${main || '♿ ' + access}</span>`;
+      const show = document.createElement('button');
+      show.type = 'button';
+      show.className = 'linkish map-link';
+      show.textContent = '⌖ Voir la ligne sur la carte';
+      show.addEventListener('click', () => {
+        if (!transport.highlightLines([r.id])) status.textContent = `Tracé de la ligne ${r.line} indisponible.`;
+      });
+      card.append(sum, show);
       for (const a of r.alerts) {
-        const k = kind(a);
         const item = document.createElement('div');
-        item.className = `alert-item ${k.cls}`;
-        item.innerHTML = `<span class="kind">${k.label}</span><p>${esc(a)}</p>`;
+        item.className = `alert-item ${a.kind}`;
+        item.innerHTML = `<span class="kind">${esc(a.label)}</span><p>${esc(a.text)}</p>`;
         card.append(item);
       }
+      // Cliquer sur l'en-tête de la carte surligne aussi la ligne
+      sum.addEventListener('click', () => { if (!card.open) transport.highlightLines([r.id]); });
       list.append(card);
     }
     if (calm.length) {
       const ok = document.createElement('div');
       ok.className = 'ok-lines';
-      ok.innerHTML = `<span class="label">Trafic normal</span><div>${calm.map((r) => `<span class="pill sm" style="background:${r.info.color}" title="${MODE_LABEL[r.info.mode]} ${esc(r.info.line)}">${esc(r.info.line)}</span>`).join('')}</div>`;
+      ok.innerHTML = `<span class="label">Aucune alerte publiée</span><div>${calm.map((r) => `<button type="button" class="pill sm" data-line="${esc(r.id)}" style="background:${esc(r.color)}" title="${MODE_LABEL[r.mode] ?? ''} ${esc(r.line)}">${esc(r.line)}</button>`).join('')}</div>`;
+      ok.querySelectorAll<HTMLButtonElement>('[data-line]').forEach((b) => b.addEventListener('click', () => transport.highlightLines([b.dataset.line!])));
       list.append(ok);
+    }
+    if (unknown.length) {
+      const p = document.createElement('p');
+      p.className = 'small muted';
+      p.textContent = `Info trafic indisponible pour : ${unknown.map((r) => r.line).join(', ')}.`;
+      list.append(p);
+    }
+  };
+
+  const loadSummary = async (box: HTMLElement) => {
+    const req = ++summaryRequest;
+    try {
+      const res = await fetch('/api/alerts/summary');
+      if (!res.ok) throw new Error();
+      const data = (await res.json()) as { summary: string };
+      if (req !== summaryRequest) return;
+      const p = document.createElement('div');
+      p.className = 'ai-text';
+      p.innerHTML = markdown(String(data.summary ?? ''));
+      box.replaceChildren(box.firstElementChild!, p);
+    } catch {
+      if (req === summaryRequest) box.remove();
     }
   };
 
@@ -247,25 +326,13 @@ export function setupAlerts() {
     loading = true;
     status.textContent = 'Chargement de l’info trafic…';
     try {
-      const all = await loadLines();
-      const results: { info: LineInfo; alerts: string[] }[] = [];
-      let next = 0;
-      const worker = async () => {
-        while (next < all.length) {
-          const info = all[next++];
-          try {
-            const res = await fetch(`/api/alerts/${encodeURIComponent(info.id)}`);
-            const data = res.ok ? ((await res.json()) as { alerts: string[] }) : { alerts: [] };
-            results.push({ info, alerts: data.alerts ?? [] });
-          } catch { results.push({ info, alerts: [] }); }
-          status.textContent = `Chargement de l’info trafic… ${results.length}/${all.length}`;
-        }
-      };
-      await Promise.all(Array.from({ length: 4 }, worker));
-      results.sort((a, b) => MODE_ORDER[a.info.mode] - MODE_ORDER[b.info.mode] || a.info.line.localeCompare(b.info.line, 'fr', { numeric: true }));
-      render(results);
+      const res = await fetch('/api/alerts');
+      if (!res.ok) throw new Error(String(res.status));
+      const data = (await res.json()) as { lines: LineAlerts[]; updatedAt: number };
+      const lines = data.lines.filter((l) => l.mode in MODE_ORDER);
+      render(lines);
       loadedAt = Date.now();
-      status.textContent = `Mis à jour à ${new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })} · Info trafic PRIM`;
+      status.textContent = `Mis à jour à ${new Date(data.updatedAt * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })} · Info trafic PRIM · clique une ligne pour la voir sur la carte`;
     } catch {
       status.textContent = 'Info trafic indisponible pour le moment.';
     } finally {

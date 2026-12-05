@@ -45,8 +45,12 @@ SEGMENTS = [
 TRANSFER_MIN = 4
 FORECAST_MODEL = "baseline saisonnière (Timestral non disponible sur ce poste)"
 _cache = {}
-# Jetons signés (HMAC) : la validation humaine fonctionne aussi en serverless (aucun état serveur)
-_SECRET = (os.environ.get("APPROVAL_SECRET") or hashlib.sha256((os.environ.get("MISTRAL_API_KEY") or "paris-en-lignes").encode()).hexdigest()).encode()
+# Jetons signés (HMAC) : la validation humaine fonctionne aussi en serverless (aucun état serveur).
+# Secret : APPROVAL_SECRET, sinon dérivé de la clé Mistral (secrète et identique sur chaque instance).
+# Sans aucun des deux, secret aléatoire propre au processus : jamais de valeur fixe devinable.
+_SECRET = (os.environ.get("APPROVAL_SECRET")
+           or (hashlib.sha256(("approval:" + os.environ["MISTRAL_API_KEY"]).encode()).hexdigest() if os.environ.get("MISTRAL_API_KEY") else "")
+           or secrets.token_hex(32)).encode()
 
 
 def _sign(payload):

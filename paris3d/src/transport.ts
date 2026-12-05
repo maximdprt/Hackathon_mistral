@@ -8,12 +8,24 @@ import * as maplibregl from 'maplibre-gl';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { boundsOf, mapPadding } from './layout';
 
 type Mode = 'metro' | 'bus' | 'tram' | 'rail' | 'other';
 interface Call { stop: string; name: string; arrival: number; departure: number; point: number }
 interface Vehicle { id: string; destination: string; shape: string; calls: Call[]; source: string; line_id: string; line: string; mode: string }
 interface Shape { points: [number, number][]; distances: number[] }
-interface Live { vehicles: Vehicle[]; shapes: Record<string, Shape>; updatedAt: number; now: number; received: number }
+interface Live { vehicles: Vehicle[]; shapes: Record<string, Shape>; updatedAt: number | null; now: number; received: number; replay: boolean }
+/** Rame à prendre, renvoyée par le serveur après validation humaine d'un trajet (POST /api/paris/trip/approve). */
+export interface Board {
+  line_id: string | null; line: string; mode: string; color: string; direction: string; departure: number;
+  from: { id: string; name: string; coord: [number, number] | null };
+  to: { id: string; name: string; coord: [number, number] | null };
+}
+/** Données plus vieilles que ça : signalées comme périmées (le serveur coupe à 7 min). */
+const STALE_AFTER = 240;
+const hhmm = (t: number) => new Date(t * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+const normName = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s*\([^)]*\)/g, ' ')
+  .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 const LABELS: Record<Mode, string> = { metro: 'Métro', bus: 'Bus', tram: 'Tram', rail: 'RER et trains', other: 'Autres' };
 const ABBR: Record<Mode, string> = { metro: 'M', bus: 'B', tram: 'T', rail: 'R', other: '•' };
@@ -26,6 +38,7 @@ const BOUNDS = [2.15, 48.75, 2.55, 48.98];
 const METER = 1 / 111195; // unité de distance des tracés (≈ degrés de latitude)
 const modeOf = (m: string): Mode => (m in LABELS ? (m as Mode) : 'other');
 const empty = { type: 'FeatureCollection' as const, features: [] as GeoJSON.Feature[] };
+const esc = (s: string) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 // ---------- Interpolation (portée de web/paris.html de Clément) ----------
 function buildShape(points: [number, number][]): Shape {
@@ -83,7 +96,6 @@ function modelKeyOf(mode: Mode, line: string): ModelKey | null {
   return null;
 }
 const EIFFEL = { center: [2.294481, 48.858222] as [number, number], angle: 47 * (Math.PI / 180), height: 330 };
-const ROAD_CLASS: maplibregl.ExpressionSpecification = ['slice', ['coalesce', ['get', 'symbo'], ''], 0, 6];
 const MAX_CARS = 4000;
 
 // three.js ne lit plus KHR_materials_pbrSpecularGlossiness : traduction simple (pas de textures dans nos modèles)
@@ -159,7 +171,9 @@ async function loadModel(spec: ModelSpec, folder = 'vehicles', uniform = false):
     // Verre à transmission → verre transparent simple (compatible instanciation)
     const std = p.material as THREE.MeshPhysicalMaterial;
     if (std.transmission && std.transmission > 0) {
-      p.material = new THREE.MeshStandardMaterial({ color: '#9fb4c8', transparent: true, opacity: 0.35, roughness: 0.05, metalness: 0, depthWrite: false });
+      p.material = new THREE.MeshStandardMaterial({ color: '#9fb4c8', transparent: true, opacity: 0.35, roughness: 0.05, metalness: 0, depthWrite: false,
+        emissive: '#ffd59a', emissiveIntensity: 0 });
+      p.material.userData.glass = true; // s'allume la nuit (intérieur éclairé)
     }
   }
   return parts;
@@ -176,6 +190,13 @@ class VehicleModelsLayer implements maplibregl.CustomLayerInterface {
   private camera = new THREE.Camera();
   private meshes = new Map<ModelKey, { mesh: THREE.InstancedMesh }[]>();
   private stripes = new Map<ModelKey, THREE.InstancedMesh>();
+  /** Bandeau de fenêtres éclairées (nuit) pour les modèles sans vitres séparées. */
+  private glows = new Map<ModelKey, THREE.InstancedMesh>();
+  private glassMats: THREE.MeshStandardMaterial[] = [];
+  /** Ombre douce sous chaque voiture : ancre les rames au sol. */
+  private shadow: THREE.InstancedMesh | null = null;
+  private shadowScale = new THREE.Vector3();
+  private shadowPos = new THREE.Vector3();
   private eiffel: THREE.Group | null = null;
   private eiffelMats: THREE.MeshStandardMaterial[] = [];
   eiffelVisible = true;
@@ -199,6 +220,8 @@ class VehicleModelsLayer implements maplibregl.CustomLayerInterface {
     this.scene.add(new THREE.HemisphereLight('#ffffff', '#666655', 1.4));
     this.sun.position.set(-0.4, 1, 0.6);
     this.scene.add(this.sun);
+    this.shadow = this.makeShadow();
+    this.scene.add(this.shadow);
     this.pending = Object.keys(MODELS).length + 1;
     // Tour Eiffel (modèle GLB, échelle uniforme sur 330 m) : remplace la tour procédurale
     loadModel({ file: 'eiffel_tower.glb', length: 125, width: 125, height: EIFFEL.height, cars: 1 }, 'landmarks', true).then((parts) => {
@@ -219,6 +242,7 @@ class VehicleModelsLayer implements maplibregl.CustomLayerInterface {
     }).catch((e) => console.warn('[transport] tour Eiffel GLB indisponible, tour procédurale conservée', e)).finally(() => this.done());
     for (const [mode, spec] of Object.entries(MODELS) as [ModelKey, ModelSpec][]) {
       loadModel(spec).then((parts) => {
+        for (const p of parts) if (p.material.userData.glass) this.glassMats.push(p.material as THREE.MeshStandardMaterial);
         const list = parts.map((p) => {
           const mesh = new THREE.InstancedMesh(p.geometry, p.material, MAX_CARS);
           mesh.count = 0; mesh.frustumCulled = false; mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -241,9 +265,36 @@ class VehicleModelsLayer implements maplibregl.CustomLayerInterface {
         stripe.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CARS * 3), 3);
         this.scene.add(stripe);
         this.stripes.set(mode, stripe);
+        if (!parts.some((p) => p.material.userData.glass)) {
+          // Fenêtres éclairées la nuit : bandeau émissif légèrement en saillie, de part et d'autre de la caisse
+          const glow = new THREE.InstancedMesh(
+            new THREE.BoxGeometry(spec.width + 0.05, spec.height * 0.17, spec.length * 0.82).translate(0, spec.height * 0.62, 0),
+            new THREE.MeshStandardMaterial({ color: '#2a2622', emissive: '#ffcf8a', emissiveIntensity: 0, roughness: 0.4 }), MAX_CARS);
+          glow.count = 0; glow.frustumCulled = false; glow.visible = false;
+          this.scene.add(glow);
+          this.glows.set(mode, glow);
+        }
         map.triggerRepaint();
       }).catch((e) => console.warn(`[transport] modèle ${spec.file} indisponible`, e)).finally(() => this.done());
     }
+  }
+
+  private makeShadow() {
+    const size = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    g.addColorStop(0, 'rgba(0,0,0,0.7)');
+    g.addColorStop(0.55, 'rgba(0,0,0,0.45)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+    const texture = new THREE.CanvasTexture(canvas);
+    const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, opacity: 0.55 });
+    const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), material, MAX_CARS);
+    mesh.count = 0; mesh.frustumCulled = false; mesh.renderOrder = -1;
+    return mesh;
   }
 
   private elevation(lon: number, lat: number, key: string): number {
@@ -268,6 +319,7 @@ class VehicleModelsLayer implements maplibregl.CustomLayerInterface {
     this.camera.projectionMatrix = m.multiply(l);
 
     const counts = new Map<ModelKey, number>();
+    let shadows = 0;
     const { m: mat, q, p, s: sc, up } = this.tmp;
     if (this.eiffel) {
       const ea = this.map.queryTerrainElevation(EIFFEL.center) ?? 0;
@@ -293,10 +345,28 @@ class VehicleModelsLayer implements maplibregl.CustomLayerInterface {
       mat.compose(p, q, sc);
       for (const { mesh } of list) { mesh.setMatrixAt(i, mat); if (car.model === 'car') mesh.setColorAt(i, car.color); }
       if (stripe) { stripe.setMatrixAt(i, mat); stripe.setColorAt(i, car.color); }
+      this.glows.get(car.model)?.setMatrixAt(i, mat);
+      if (this.shadow && shadows < MAX_CARS) {
+        const spec = MODELS[car.model];
+        this.shadowPos.set(p.x, p.y + 0.12 * k, p.z);
+        this.shadowScale.set(spec.width * 1.9 * k, 1, (spec.length + 1.2) * k);
+        this.shadow.setMatrixAt(shadows++, mat.compose(this.shadowPos, q, this.shadowScale));
+      }
     }
+    if (this.shadow) {
+      this.shadow.count = shadows;
+      this.shadow.instanceMatrix.needsUpdate = true;
+      (this.shadow.material as THREE.MeshBasicMaterial).opacity = 0.55 - 0.3 * this.night;
+    }
+    for (const m of this.glassMats) m.emissiveIntensity = 0.85 * this.night;
     for (const [mode, list] of this.meshes) {
       const n = counts.get(mode) ?? 0;
       for (const { mesh } of list) { mesh.count = n; mesh.instanceMatrix.needsUpdate = true; if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true; }
+      const glow = this.glows.get(mode);
+      if (glow) {
+        glow.count = n; glow.instanceMatrix.needsUpdate = true; glow.visible = this.night > 0.25;
+        (glow.material as THREE.MeshStandardMaterial).emissiveIntensity = 1.3 * this.night;
+      }
       const stripe = this.stripes.get(mode);
       if (!stripe) continue;
       stripe.count = n; stripe.instanceMatrix.needsUpdate = true;
@@ -312,6 +382,29 @@ class VehicleModelsLayer implements maplibregl.CustomLayerInterface {
 // ---------- Orchestration ----------
 export interface TransportUi {
   status: HTMLElement; selection: HTMLElement; follow: HTMLButtonElement; alerts: HTMLElement; modes: HTMLElement; count: HTMLElement;
+  /** Appelé quand le transport quitte de lui-même le replay (ex. pour suivre un trajet validé). */
+  onReplayChange?: (at: number | null) => void;
+}
+
+interface SimVehicle { id: string; city: string; mode: Mode; line: string; color: string; shape: Shape; length: number; speed: number; offset: number }
+/** Véhicules simulés : vitesse moyenne (m/s), espacement entre rames (m), plafond par tronçon. */
+const SIM: Record<Exclude<Mode, 'other'>, { speed: number; spacing: number; max: number }> = {
+  metro: { speed: 9, spacing: 1500, max: 14 },
+  tram: { speed: 6, spacing: 1200, max: 14 },
+  rail: { speed: 16, spacing: 5000, max: 8 },
+  bus: { speed: 5, spacing: 5000, max: 3 },
+};
+
+const CITY_NETWORKS = ['lyon', 'bordeaux', 'toulouse', 'nice', 'rennes', 'lille', 'nantes', 'montpellier'];
+
+/** Lit un .json.gz, qu'il arrive déjà décompressé (Content-Encoding: gzip) ou brut. */
+async function loadGzJson(url: string) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${res.status} ${url}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return JSON.parse(new TextDecoder().decode(bytes));
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return JSON.parse(await new Response(stream).text());
 }
 
 export class Transport {
@@ -325,7 +418,9 @@ export class Transport {
   private layer = new VehicleModelsLayer();
   private colorCache = new Map<string, THREE.Color>();
   private lastFrame = 0;
-  private traffic = new Traffic();
+  /** Instant rejoué (horodatage Unix) ou null pour le direct. */
+  private replayAt: number | null = null;
+  private loading = false;
 
   private resolveData!: () => void;
   private dataReady = new Promise<void>((r) => (this.resolveData = r));
@@ -346,6 +441,12 @@ export class Transport {
       paint: { 'line-color': ['get', 'color'],
         'line-width': ['interpolate', ['linear'], ['zoom'], 10, ['case', ['==', ['get', 'mode'], 'bus'], 0.6, 2], 16, ['case', ['==', ['get', 'mode'], 'bus'], 2.5, 6]],
         'line-opacity': ['case', ['==', ['get', 'mode'], 'bus'], 0.45, 0.9] } }, before);
+    // Lignes surlignées (alerte cliquée, lignes citées par l'assistant)
+    map.addSource('tr-highlight', { type: 'geojson', data: empty });
+    map.addLayer({ id: 'tr-highlight-casing', type: 'line', source: 'tr-highlight', layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 7, 16, 16], 'line-opacity': 0.9 } }, before);
+    map.addLayer({ id: 'tr-highlight', type: 'line', source: 'tr-highlight', layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 4, 16, 10] } }, before);
     map.addSource('tr-selected', { type: 'geojson', data: empty });
     map.addLayer({ id: 'tr-selected', type: 'line', source: 'tr-selected', paint: { 'line-color': ['get', 'color'], 'line-width': 7, 'line-opacity': 0.95 } }, before);
     map.addLayer(this.layer, before);
@@ -355,7 +456,9 @@ export class Transport {
       filter: ['any', ['==', ['get', 'mode'], 'bus'], ['==', ['get', 'mode'], 'other'], ['<', ['zoom'], MODEL_ZOOM]],
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, ['case', ['==', ['get', 'mode'], 'bus'], 2.5, 5], 13, ['case', ['==', ['get', 'mode'], 'bus'], 4, 8], 16, ['case', ['==', ['get', 'mode'], 'bus'], 7, 11]],
         'circle-color': ['get', 'color'], 'circle-stroke-color': ['case', ['get', 'selected'], '#111', '#fff'],
-        'circle-stroke-width': ['case', ['get', 'selected'], 3.5, 1.8] } });
+        'circle-stroke-width': ['case', ['get', 'selected'], 3.5, 1.8],
+        // Données périmées : pastilles atténuées (fraîcheur visible sans ouvrir la fiche)
+        'circle-opacity': ['case', ['get', 'stale'], 0.4, 1], 'circle-stroke-opacity': ['case', ['get', 'stale'], 0.5, 1] } });
     map.addLayer({ id: 'tr-hit', type: 'circle', source: 'tr-vehicles', minzoom: MODEL_ZOOM,
       filter: ['all', ['!=', ['get', 'mode'], 'bus'], ['!=', ['get', 'mode'], 'other']],
       paint: { 'circle-radius': 22, 'circle-opacity': 0.01, 'circle-color': '#000' } });
@@ -376,11 +479,20 @@ export class Transport {
 
     fetch('/api/paris/network').then((r) => r.json()).then((data: GeoJSON.FeatureCollection) => {
       for (const f of data.features) this.palette.set(String(f.properties?.id), String(f.properties?.color));
-      this.network = data;
+      this.network = { type: 'FeatureCollection', features: [...data.features, ...this.network.features] };
       this.drawNetwork();
     }).catch(() => (this.ui.count.textContent = 'réseau indisponible')).finally(() => this.resolveNetwork());
-    this.refresh();
-    setInterval(() => this.refresh(), 60000);
+    // Réseaux statiques des grandes villes (données GTFS de la branche de Clément), chargés sans bloquer l'écran d'accueil
+    for (const city of CITY_NETWORKS) {
+      loadGzJson(`/data/networks/${city}.json.gz`).then((data: GeoJSON.FeatureCollection) => {
+        for (const f of data.features) f.properties = { ...f.properties, id: `${city}:${f.properties?.id}`, city };
+        this.network = { type: 'FeatureCollection', features: [...this.network.features, ...data.features] };
+        this.drawNetwork();
+        this.addSims(city, data.features);
+      }).catch((err) => console.warn(`Réseau ${city} indisponible`, err));
+    }
+    void this.refresh();
+    setInterval(() => { if (!this.loading) void this.refresh(); }, 60000);
     this.frame();
   }
 
@@ -409,29 +521,163 @@ export class Transport {
     }
   }
 
+  /** Instant affiché par l'animation (direct ou replay), en secondes Unix. */
+  private clock() {
+    const live = this.live;
+    if (live) return live.now + (performance.now() - live.received) / 1000;
+    return this.replayAt ?? Date.now() / 1000;
+  }
+
   private async refresh() {
     const request = ++this.generation;
+    // En replay, on recharge à l'instant courant de la lecture pour que les rames continuent d'avancer
+    const replay = this.replayAt === null ? null : (this.live?.replay ? this.clock() : this.replayAt);
+    const started = performance.now();
+    this.loading = true;
     try {
-      const res = await fetch('/api/paris/vehicles');
+      const res = await fetch(replay === null ? '/api/paris/vehicles' : `/api/paris/vehicles?at=${Math.round(replay)}`);
       if (!res.ok) throw new Error(String(res.status));
       const data = await res.json();
       if (request !== this.generation) return;
-      const sentAt = Date.parse(res.headers.get('Date') ?? '') / 1000;
-      this.live = { ...data, now: Number.isFinite(sentAt) ? Math.max(data.now, sentAt) : data.now, received: performance.now(),
+      let now: number;
+      if (replay === null) {
+        const sentAt = Date.parse(res.headers.get('Date') ?? '') / 1000;
+        now = Number.isFinite(sentAt) ? Math.max(data.now, sentAt) : data.now;
+      } else {
+        // Instant effectivement rejoué (le serveur peut se caler sur la capture suivante en cas de trou),
+        // la lecture continuant pendant le chargement
+        // (le serveur arrondit à 30 s pour son cache : on ne retient son instant que s'il s'est vraiment déplacé)
+        const effective = Number.isFinite(data.now) && Math.abs(data.now - replay) > 60 ? data.now : replay;
+        now = effective + (performance.now() - started) / 1000;
+      }
+      this.live = { ...data, now, received: performance.now(), replay: replay !== null,
         shapes: Object.fromEntries(Object.entries(data.shapes as Record<string, [number, number][]>).map(([id, pts]) => [id, buildShape(pts)])) };
       const active = new Set(this.live!.vehicles.map((v) => v.id));
       for (const id of shown.keys()) if (!active.has(id)) shown.delete(id);
       this.resolveData();
-      if (this.selected && !active.has(this.selected)) {
+      if (this.selected && !this.selected.startsWith('sim:') && !active.has(this.selected)) {
         this.selected = null;
         this.setFollow(false);
         this.ui.selection.textContent = 'Ce véhicule n’est plus dans la dernière capture.';
         (this.map.getSource('tr-selected') as maplibregl.GeoJSONSource).setData(empty);
       }
     } catch {
-      if (request === this.generation && !this.live) this.ui.status.textContent = 'Suivi des véhicules momentanément indisponible.';
+      if (request === this.generation && !this.live) {
+        this.ui.status.textContent = replay === null ? 'Suivi des véhicules momentanément indisponible.' : 'Replay indisponible pour cet instant.';
+      }
       this.resolveData();
+    } finally {
+      if (request === this.generation) this.loading = false;
     }
+  }
+
+  /** Rejoue les véhicules à l'instant at (horodatage Unix), ou revient au direct avec null. */
+  setReplay(at: number | null) {
+    if (at === this.replayAt) return;
+    this.replayAt = at;
+    // Saut dans le temps : on repart de zéro (positions mémorisées, sélection, suivi)
+    this.live = null;
+    shown.clear();
+    if (this.selected && !this.selected.startsWith('sim:')) {
+      this.selected = null;
+      this.setFollow(false);
+      this.ui.selection.textContent = 'Clique sur une rame ou un bus pour le suivre.';
+      this.ui.alerts.textContent = '';
+      (this.map.getSource('tr-selected') as maplibregl.GeoJSONSource | undefined)?.setData(empty);
+    }
+    this.ui.status.textContent = at === null ? 'Retour au direct…' : `Chargement du replay de ${hhmm(at)}… (≈ 15 s)`;
+    void this.refresh();
+  }
+
+  get replaying() { return this.replayAt !== null; }
+
+  /** Surligne des lignes du réseau parisien (identifiants Cxxxxx) et cadre la carte dessus. */
+  highlightLines(ids: string[], fit = true) {
+    const wanted = new Set(ids);
+    const features = this.network.features.filter((f) => !f.properties?.city && wanted.has(String(f.properties?.id)));
+    (this.map.getSource('tr-highlight') as maplibregl.GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features });
+    if (!fit || !features.length) return features.length;
+    const coords: number[][] = [];
+    for (const f of features) {
+      const g = f.geometry;
+      if (g.type === 'LineString') coords.push(...g.coordinates);
+      else if (g.type === 'MultiLineString') for (const part of g.coordinates) coords.push(...part);
+    }
+    const bounds = boundsOf(coords);
+    if (bounds) {
+      this.setFollow(false);
+      this.map.fitBounds(bounds, { padding: mapPadding(), pitch: 50, duration: 1400, maxZoom: 15 });
+    }
+    return features.length;
+  }
+
+  clearHighlight() {
+    (this.map.getSource('tr-highlight') as maplibregl.GeoJSONSource | undefined)?.setData(empty);
+  }
+
+  /** Après validation d'un trajet : sélectionne et suit la prochaine rame de la première ligne. */
+  async followJourney(board: Board): Promise<string> {
+    if (this.replayAt !== null) {
+      this.setReplay(null);
+      this.ui.onReplayChange?.(null);
+    }
+    const t0 = performance.now();
+    while ((!this.live || this.live.replay) && performance.now() - t0 < 20000) await new Promise((r) => setTimeout(r, 250));
+    const mode = modeOf(board.mode);
+    if (mode !== 'other' && !this.enabled.has(mode)) {
+      this.enabled.add(mode);
+      this.buildModeFilters();
+      this.drawNetwork();
+    }
+    const label = `${LABELS[mode] === 'RER et trains' ? 'ligne' : LABELS[mode]} ${board.line}`;
+    const flyToStop = () => {
+      if (board.from.coord) this.map.flyTo({ center: board.from.coord, zoom: 16.5, pitch: 60, padding: mapPadding(), duration: 2500 });
+    };
+    const live = this.live;
+    if (!live || live.replay || !board.line_id) {
+      flyToStop();
+      return `Positions des rames indisponibles pour le moment : je centre la carte sur ${board.from.name}.`;
+    }
+    const now = this.clock();
+    const fromName = normName(board.from.name), toName = normName(board.to.name);
+    const isFrom = (c: Call) => (!!board.from.id && c.stop === board.from.id) || (!!fromName && normName(c.name) === fromName);
+    const isTo = (c: Call) => (!!board.to.id && c.stop === board.to.id) || (!!toName && normName(c.name) === toName);
+    let best: { v: Vehicle; at: number } | null = null;
+    for (const v of live.vehicles) {
+      if (v.line_id !== board.line_id) continue;
+      const i = v.calls.findIndex((c) => isFrom(c) && c.departure >= now - 20);
+      if (i < 0 || !v.calls.some((c, k) => k > i && isTo(c))) continue;
+      if (!best || v.calls[i].departure < best.at) best = { v, at: v.calls[i].departure };
+    }
+    if (best) {
+      this.select(best.v.id);
+      this.setFollow(true);
+      const minutes = Math.max(0, Math.round((best.at - now) / 60));
+      const shape = live.shapes[best.v.shape];
+      const moving = shape ? vehiclePosition(best.v, shape, now) : null;
+      if (!moving) flyToStop();
+      return `Je suis la prochaine rame ${label} vers ${best.v.destination} : passage à ${board.from.name} `
+        + (minutes ? `dans ${minutes} min (${hhmm(best.at)})` : 'maintenant') + (moving ? '.' : ', elle n’a pas encore quitté son terminus.');
+    }
+    // Repli : rame de la ligne la plus proche de l'arrêt de montée
+    let nearest: { v: Vehicle; d: number } | null = null;
+    if (board.from.coord) {
+      for (const v of live.vehicles) {
+        const shape = live.shapes[v.shape];
+        if (v.line_id !== board.line_id || !shape) continue;
+        const pos = vehiclePosition(v, shape, now);
+        if (!pos) continue;
+        const d = Math.hypot((pos.coordinates[0] - board.from.coord[0]) * 0.66, pos.coordinates[1] - board.from.coord[1]);
+        if (!nearest || d < nearest.d) nearest = { v, d };
+      }
+    }
+    if (nearest) {
+      this.select(nearest.v.id);
+      this.setFollow(true);
+      return `Je suis la rame ${label} la plus proche de ${board.from.name} (vers ${nearest.v.destination}).`;
+    }
+    flyToStop();
+    return `Aucune rame ${label} dans la dernière capture PRIM : je centre la carte sur ${board.from.name}.`;
   }
 
   private color(v: Vehicle) { return this.palette.get(v.line_id) || FALLBACK[modeOf(v.mode)]; }
@@ -452,53 +698,119 @@ export class Transport {
     if (!models && t - this.lastFrame < 250) return;
     this.lastFrame = t;
     const live = this.live;
-    if (!live) return;
-    const now = live.now + (t - live.received) / 1000;
+    if (!live && !this.sims.length) {
+      if (this.replayAt !== null) this.ui.status.textContent = `Chargement du replay de ${hhmm(this.replayAt)}… (≈ 15 s)`;
+      return;
+    }
     const points: GeoJSON.Feature[] = [];
     const cars: VehicleModelsLayer['cars'] = [];
     const view = this.map.getBounds();
     const scale = vehicleScale(zoom);
     this.layer.scale = scale;
-    for (const v of live.vehicles) {
+    /** Ajoute un véhicule (pastille + rames 3D). dir = sens de marche le long du tracé (+1 / −1). */
+    const emit = (id: string, mode: Mode, line: string, color: string, shape: Shape, distance: number, dir: number, info: string, stale = false) => {
+      const coordinates = coordinatesAt(shape, distance);
+      const isSel = id === this.selected;
+      points.push({ type: 'Feature', geometry: { type: 'Point', coordinates },
+        properties: { id, mode, color, label: `${ABBR[mode]} ${line}`, selected: isSel, stale } });
+      if (isSel) {
+        this.ui.selection.innerHTML = `<b style="color:${color}">${LABELS[mode]} ${esc(line)}</b> ${info}`;
+        if (this.following) this.map.easeTo({ center: coordinates, zoom: Math.max(17, zoom), pitch: Math.max(this.map.getPitch(), 60), duration: models ? 120 : 260 });
+      }
+      const key = modelKeyOf(mode, line);
+      const spec = key ? MODELS[key] : null;
+      if (!models || !key || !spec || !view.contains(coordinates)) return;
+      const nCars = zoom < 15 && key === 'metro' ? 3 : spec.cars;
+      for (let k = 0; k < nCars; k++) {
+        const offset = ((nCars - 1) / 2 - k) * (spec.length + 0.4) * scale;
+        const center = distance + dir * offset * METER;
+        const back = coordinatesAt(shape, center - dir * 3 * METER), front = coordinatesAt(shape, center + dir * 3 * METER);
+        const lon = (front[0] + back[0]) / 2, lat = (front[1] + back[1]) / 2;
+        const east = (front[0] - back[0]) * Math.cos((lat * Math.PI) / 180), north = front[1] - back[1];
+        if (!east && !north) continue;
+        cars.push({ model: key, lon, lat, heading: Math.atan2(east, north), color: this.threeColor(color) });
+      }
+    };
+
+    let liveCount = 0;
+    const now = live ? live.now + (t - live.received) / 1000 : 0;
+    // Fraîcheur : âge de la capture PRIM par rapport à l'instant affiché
+    const age = live?.updatedAt ? Math.max(0, now - live.updatedAt) : 0;
+    const stale = !!live && !live.replay && age > STALE_AFTER;
+    const fresh = !live ? '' : live.replay
+      ? `<span class="fresh replay">Replay · capture PRIM de ${live.updatedAt ? hhmm(live.updatedAt) : '?'}</span>`
+      : stale ? `<span class="fresh stale">Données périmées · capture PRIM d’il y a ${Math.floor(age / 60)} min</span>`
+        : `<span class="fresh ok">Position estimée · prévisions PRIM d’il y a ${Math.floor(age / 60)} min</span>`;
+    for (const v of live?.vehicles ?? []) {
       const mode = modeOf(v.mode);
       if (!this.enabled.has(mode)) continue;
-      const shape = live.shapes[v.shape];
+      const shape = live!.shapes[v.shape];
       if (!shape) continue;
       const pos = vehiclePosition(v, shape, now);
       if (!pos) continue;
       const [x, y] = pos.coordinates;
       if (x < BOUNDS[0] || x > BOUNDS[2] || y < BOUNDS[1] || y > BOUNDS[3]) continue;
-      const color = this.color(v);
-      const isSel = v.id === this.selected;
-      points.push({ type: 'Feature', geometry: { type: 'Point', coordinates: pos.coordinates },
-        properties: { id: v.id, mode, color, label: `${ABBR[mode]} ${v.line}`, selected: isSel } });
-      if (isSel) {
-        this.ui.selection.innerHTML = `<b style="color:${color}">${LABELS[mode]} ${v.line}</b> → ${v.destination}<br><span class="muted">Prochain arrêt : ${pos.next}</span>`;
-        if (this.following) this.map.easeTo({ center: pos.coordinates, zoom: Math.max(17, zoom), pitch: Math.max(this.map.getPitch(), 60), duration: models ? 120 : 260 });
-      }
-      const key = modelKeyOf(mode, v.line);
-      const spec = key ? MODELS[key] : null;
-      if (models && key && spec && view.contains(pos.coordinates)) {
-        const nCars = zoom < 15 && key === 'metro' ? 3 : spec.cars;
-        for (let k = 0; k < nCars; k++) {
-          const offset = ((nCars - 1) / 2 - k) * (spec.length + 0.4) * scale;
-          const center = pos.distance + offset * METER;
-          const back = coordinatesAt(shape, center - 3 * METER), front = coordinatesAt(shape, center + 3 * METER);
-          const lon = (front[0] + back[0]) / 2, lat = (front[1] + back[1]) / 2;
-          const east = (front[0] - back[0]) * Math.cos((lat * Math.PI) / 180), north = front[1] - back[1];
-          if (!east && !north) continue;
-          cars.push({ model: key, lon, lat, heading: Math.atan2(east, north), color: this.threeColor(color) });
-        }
-      }
+      liveCount++;
+      emit(v.id, mode, v.line, this.color(v), shape, pos.distance, 1,
+        `→ ${esc(v.destination)}<br><span class="muted">Prochain arrêt : ${esc(pos.next)}</span><br>${fresh}`, stale);
     }
-    if (models) this.traffic.frame(this.map, cars);
+
+    // Autres villes : rames simulées en aller-retour sur chaque ligne (pas de temps réel)
+    const seconds = t / 1000;
+    for (const s of this.sims) {
+      if (!this.enabled.has(s.mode)) continue;
+      const cycle = (s.offset + s.speed * seconds) % (2 * s.length);
+      const forward = cycle < s.length;
+      emit(s.id, s.mode, s.line, s.color, s.shape, forward ? cycle : 2 * s.length - cycle, forward ? 1 : -1,
+        `<br><span class="muted">${esc(s.city)}</span><br><span class="fresh sim">Véhicule simulé · pas de temps réel dans cette ville</span>`);
+    }
+
     this.layer.eiffelVisible = !this.map.getLayer('eiffel') || this.map.getLayoutProperty('eiffel', 'visibility') !== 'none';
     this.layer.cars = cars;
     (this.map.getSource('tr-vehicles') as maplibregl.GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features: points });
-    const age = Math.max(0, Math.floor((now - live.updatedAt) / 60));
-    this.ui.status.textContent = live.updatedAt ? `${points.length} véhicules en circulation · PRIM il y a ${age} min` : 'En attente d’une capture PRIM.';
+    const simCount = points.length - liveCount;
+    const sims = simCount ? ` · ${simCount} simulés dans les autres villes` : '';
+    if (!live) {
+      if (this.replayAt !== null) this.ui.status.textContent = `Chargement du replay de ${hhmm(this.replayAt)}… (≈ 15 s)`;
+    } else if (live.replay) {
+      this.ui.status.textContent = live.updatedAt
+        ? `Replay ${new Date(now * 1000).toLocaleTimeString('fr-FR')} · ${liveCount} véhicules · capture PRIM de ${hhmm(live.updatedAt)}`
+        : 'Aucune capture PRIM enregistrée à cet instant.';
+    } else {
+      this.ui.status.textContent = (live.updatedAt
+        ? (stale ? `⚠ Données PRIM périmées (il y a ${Math.floor(age / 60)} min) · ${liveCount} véhicules`
+          : `${liveCount} véhicules à Paris · PRIM il y a ${Math.floor(age / 60)} min`)
+        : 'En attente d’une capture PRIM.') + sims;
+    }
     if (models) this.map.triggerRepaint();
   };
+
+  private sims: SimVehicle[] = [];
+
+  /** Crée des rames fictives réparties le long des lignes d'une ville. */
+  private addSims(city: string, features: GeoJSON.Feature[]) {
+    const name = city.charAt(0).toUpperCase() + city.slice(1);
+    for (const f of features) {
+      const mode = modeOf(String(f.properties?.mode));
+      if (mode === 'other') continue;
+      const g = f.geometry;
+      const parts = g.type === 'MultiLineString' ? g.coordinates : g.type === 'LineString' ? [g.coordinates] : [];
+      // Les 2 plus longs tronçons de la ligne (les deux sens / branches principales)
+      const shapes = parts.filter((p) => p.length >= 2).map((p) => buildShape(p as [number, number][]))
+        .sort((a, b) => b.distances[b.distances.length - 1] - a.distances[a.distances.length - 1]).slice(0, 2);
+      const sim = SIM[mode];
+      for (const [i, shape] of shapes.entries()) {
+        const length = shape.distances[shape.distances.length - 1];
+        if (length < 300 * METER) continue;
+        const n = Math.max(1, Math.min(sim.max, Math.round(length / (sim.spacing * METER))));
+        for (let k = 0; k < n; k++) {
+          this.sims.push({ id: `sim:${f.properties?.id}:${i}:${k}`, city: name, mode, line: String(f.properties?.line ?? ''),
+            color: String(f.properties?.color || FALLBACK[mode]), shape, length, speed: sim.speed * METER,
+            offset: ((k + Math.random() * 0.5) / n) * 2 * length });
+        }
+      }
+    }
+  }
 
   private setFollow(value: boolean) {
     this.following = value && !!this.selected;
@@ -508,6 +820,15 @@ export class Transport {
   }
 
   private select(id: string) {
+    const sim = id.startsWith('sim:') ? this.sims.find((s) => s.id === id) : undefined;
+    if (sim) {
+      this.selected = id;
+      this.setFollow(false);
+      (this.map.getSource('tr-selected') as maplibregl.GeoJSONSource).setData({ type: 'FeatureCollection',
+        features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: sim.shape.points }, properties: { color: sim.color } }] });
+      this.ui.alerts.textContent = '';
+      return;
+    }
     const v = this.live?.vehicles.find((x) => x.id === id);
     if (!v || !this.live) return;
     this.selected = id;
@@ -536,74 +857,5 @@ export class Transport {
     } catch {
       if (req === this.alertRequest) this.ui.alerts.textContent = 'Info trafic indisponible pour cette ligne.';
     }
-  }
-}
-
-// ---------- Trafic d'ambiance (voiture.glb) sur les grands axes IGN visibles ----------
-class Traffic {
-  private roads: { pts: [number, number][]; cum: number[] }[] = [];
-  private cars: { road: number; s: number; dir: number; speed: number; color: THREE.Color }[] = [];
-  private lastScan = 0;
-  private last = performance.now();
-  private palette = ['#d9d9d9', '#f4f4f4', '#1d1d1f', '#2b3a55', '#7a7f87', '#8c1c13'].map((c) => new THREE.Color(c));
-  frame(map: maplibregl.Map, out: { model: ModelKey; lon: number; lat: number; heading: number; color: THREE.Color }[]) {
-    const now = performance.now();
-    const dt = Math.min(0.2, (now - this.last) / 1000);
-    this.last = now;
-    if (map.getZoom() < 15) return;
-    if (now - this.lastScan > 4000) { this.scan(map); this.lastScan = now; }
-    if (!this.roads.length) return;
-    const view = map.getBounds();
-    for (const c of this.cars) {
-      const r = this.roads[c.road];
-      if (!r) continue;
-      const L = r.cum[r.cum.length - 1];
-      c.s += c.dir * c.speed * dt;
-      if (c.s > L || c.s < 0) {
-        c.road = Math.floor(Math.random() * this.roads.length);
-        const nr = this.roads[c.road];
-        c.s = nr ? Math.random() * nr.cum[nr.cum.length - 1] : 0;
-        continue;
-      }
-      let i = 1;
-      while (i < r.cum.length - 1 && r.cum[i] < c.s) i++;
-      const a = r.pts[i - 1], b = r.pts[i];
-      const f = (c.s - r.cum[i - 1]) / Math.max(1e-6, r.cum[i] - r.cum[i - 1]);
-      // voie de droite : décalage de 2 m perpendiculaire au sens de circulation
-      const kx = 111320 * Math.cos((a[1] * Math.PI) / 180);
-      const ex = (b[0] - a[0]) * kx * c.dir, ny = (b[1] - a[1]) * 111320 * c.dir, n = Math.hypot(ex, ny) || 1;
-      const lon = a[0] + (b[0] - a[0]) * f + ((ny / n) * 2) / kx, lat = a[1] + (b[1] - a[1]) * f - ((ex / n) * 2) / 111320;
-      if (!view.contains([lon, lat])) continue;
-      out.push({ model: 'car', lon, lat, heading: Math.atan2(ex, ny), color: c.color });
-    }
-  }
-  private scan(map: maplibregl.Map) {
-    let feats: GeoJSON.Feature[] = [];
-    try {
-      feats = map.querySourceFeatures('ign', { sourceLayer: 'routier_route', filter: ['in', ROAD_CLASS, ['literal', ['PRINCI', 'REGION', 'AUTORO']]] as never });
-    } catch { return; }
-    const c = map.getCenter();
-    const roads: { pts: [number, number][]; cum: number[] }[] = [];
-    for (const f of feats) {
-      const g = f.geometry;
-      const lines = (g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : []) as [number, number][][];
-      for (const line of lines) {
-        if (line.length < 2 || Math.abs(line[0][0] - c.lng) > 0.03 || Math.abs(line[0][1] - c.lat) > 0.02) continue;
-        const cum = [0];
-        for (let i = 1; i < line.length; i++) cum.push(cum[i - 1] + Math.hypot((line[i][0] - line[i - 1][0]) * 73000, (line[i][1] - line[i - 1][1]) * 111320));
-        if (cum[cum.length - 1] > 40) roads.push({ pts: line, cum });
-      }
-      if (roads.length > 1500) break;
-    }
-    this.roads = roads;
-    if (!roads.length) { this.cars.length = 0; return; }
-    const target = Math.min(450, roads.length * 3);
-    while (this.cars.length < target) {
-      const road = Math.floor(Math.random() * roads.length);
-      this.cars.push({ road, s: Math.random() * roads[road].cum[roads[road].cum.length - 1], dir: Math.random() < 0.5 ? 1 : -1,
-        speed: 7 + Math.random() * 7, color: this.palette[Math.floor(Math.random() * this.palette.length)] });
-    }
-    this.cars.length = target;
-    for (const car of this.cars) if (car.road >= roads.length) car.road = Math.floor(Math.random() * roads.length);
   }
 }

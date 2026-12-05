@@ -406,3 +406,40 @@ input[type='range'] {
 @media (max-width: 700px) {
   #panel { width: auto; left: 8px; right: 8px; }
 }
+
+/* ---------- Fraîcheur des positions ---------- */
+.fresh { display: inline-block; margin-top: 4px; padding: 1px 8px; border-radius: 9px; font-size: 11.5px; font-weight: 600; }
+.fresh.ok { background: rgba(46, 204, 113, .15); color: #1e8449; }
+.fresh.stale { background: rgba(200, 55, 45, .14); color: #c8372d; }
+.fresh.replay { background: rgba(124, 92, 255, .15); color: #6a4fe0; }
+.fresh.sim { background: var(--chip); color: var(--muted); }
+[data-theme='dark'] .fresh.ok { color: #5fe39a; }
+[data-theme='dark'] .fresh.stale { color: #ff7a6e; }
+[data-theme='dark'] .fresh.replay { color: #b4a3ff; }
+
+/* ---------- Villes et replay ---------- */
+.city-note { margin: 6px 0 8px; }
+#replay-day { border: 1px solid var(--line); background: var(--chip); color: var(--fg); border-radius: 8px; padding: 3px 6px; font: inherit; font-size: 12px; }
+#replay-day[hidden] { display: none; }
+#replay-info { margin: 6px 0 0; line-height: 1.4; }
+
+/* ---------- Trajets PRIM ---------- */
+.trip-rel { color: var(--muted); font-size: 11.5px; line-height: 1.35; }
+.trip-rel:empty { display: none; }
+
+/* ---------- Alertes : résumé Mistral et lien carte ---------- */
+.alerts-ai { border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; background: rgba(124, 92, 255, .07); }
+.alerts-ai p { margin: 4px 0 0; font-size: 13px; line-height: 1.5; }
+.map-link { display: block; padding: 6px 0 0; }
+button.pill { border: 0; cursor: pointer; font-family: inherit; }
+button.pill:hover { filter: brightness(1.1); outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* ---------- Thème nuit : cartes lisibles (fonds clairs → fonds translucides) ---------- */
+[data-theme='dark'] .trips { background: rgba(255, 255, 255, .04); }
+[data-theme='dark'] .trip { background: rgba(255, 255, 255, .06); }
+[data-theme='dark'] .trip.sel { box-shadow: 0 0 0 3px rgba(62, 230, 255, .18); }
+[data-theme='dark'] .alert-card { background: rgba(255, 255, 255, .04); }
+[data-theme='dark'] .msg.user { color: #06121c; }
+.ai-text { font-size: 13px; line-height: 1.5; margin-top: 4px; }
+.ai-text p { margin: 0 0 6px; }
+.ai-text p:last-child { margin-bottom: 0; }

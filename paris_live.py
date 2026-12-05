@@ -105,14 +105,35 @@ def timetable(ch, version, day, now, routes):
     """)
 
 
-def snapshot(ch):
-    now = time.time()
+def replay_range(ch):
+    """Captures PRIM disponibles pour le replay, jour par jour (heure de Paris)."""
+    days = rows(ch, f"""SELECT toString(toDate(observed_at, 'Europe/Paris')) AS day,
+        toUnixTimestamp(min(observed_at)) AS start, toUnixTimestamp(max(observed_at)) AS end, count() AS count
+        FROM {ch.db}.realtime_snapshots WHERE source = 'prim_estimated_timetable'
+        GROUP BY day ORDER BY day""")
+    return {"days": days, "now": time.time()}
+
+
+def snapshot(ch, at=None):
+    """Véhicules estimés à partir de la dernière capture PRIM, ou, avec at (horodatage Unix),
+    de la capture la plus récente avant cet instant (replay)."""
+    replay = at is not None
+    now = float(at) if replay else time.time()
+    before = f"AND observed_at <= toDateTime64({int(now)}, 3, 'UTC')" if replay else ""
     data = rows(ch, f"""SELECT payload, toUnixTimestamp(observed_at) AS captured
-        FROM {ch.db}.realtime_snapshots FINAL WHERE source = 'prim_estimated_timetable'
+        FROM {ch.db}.realtime_snapshots FINAL WHERE source = 'prim_estimated_timetable' {before}
         ORDER BY observed_at DESC LIMIT 1""")
+    if replay and (not data or now - data[0]["captured"] > 420):
+        # Trou dans la collecte : le replay démarre à la capture suivante (30 min au plus tard)
+        after = rows(ch, f"""SELECT payload, toUnixTimestamp(observed_at) AS captured
+            FROM {ch.db}.realtime_snapshots FINAL WHERE source = 'prim_estimated_timetable'
+              AND observed_at > toDateTime64({int(now)}, 3, 'UTC') AND observed_at <= toDateTime64({int(now) + 1800}, 3, 'UTC')
+            ORDER BY observed_at ASC LIMIT 1""")
+        if after:
+            data, now = after, float(after[0]["captured"])
     # Stale predictions should never keep a vehicle moving.
     if not data or now - data[0]["captured"] > 420:
-        return {"vehicles": [], "shapes": {}, "updatedAt": data[0]["captured"] if data else None, "now": now}
+        return {"vehicles": [], "shapes": {}, "updatedAt": data[0]["captured"] if data else None, "now": now, "replay": replay}
     captured = data[0]["captured"]
     timetable_data = json.loads(data[0]["payload"])
     by_route = defaultdict(list)
@@ -121,7 +142,7 @@ def snapshot(ch):
         if code:
             by_route[f"IDFM:{code}"].append(journey)
     if not by_route:
-        return {"vehicles": [], "shapes": {}, "updatedAt": captured, "now": time.time()}
+        return {"vehicles": [], "shapes": {}, "updatedAt": captured, "now": now if replay else time.time(), "replay": replay}
     version_rows = rows(ch, f"""SELECT feed_version FROM {ch.db}.gtfs_imports FINAL
         WHERE member IN ('trips.txt','stop_times.txt','shapes.txt','stops.txt','routes.txt','calendar.txt','calendar_dates.txt')
         GROUP BY feed_version HAVING uniqExact(member) = 7 ORDER BY max(imported_at) DESC LIMIT 1""")
@@ -139,7 +160,7 @@ def snapshot(ch):
         dates.append(day + timedelta(days=1))
     candidates = [(date, trip) for date in dates for trip in timetable(ch, version, date, now, list(by_route))]
     if not candidates:
-        return {"vehicles": [], "shapes": {}, "updatedAt": captured, "now": time.time()}
+        return {"vehicles": [], "shapes": {}, "updatedAt": captured, "now": now if replay else time.time(), "replay": replay}
     ids = list({trip["shape"] for _, trip in candidates})
     route_list = list({trip["route"] for _, trip in candidates})
     details = {row["route_id"]: row for row in rows(ch, f"""SELECT route_id, route_short_name, route_type
@@ -170,9 +191,11 @@ def snapshot(ch):
             "mode": route_mode(by_route[trip["route"]][0], route.get("route_type")),
         })
     vehicles = []
+    matches = {} if replay else None  # le replay ne touche pas la mémoire d'associations du direct
     for route, trips in trips_by_route.items():
-        vehicles.extend(v for v in reconcile(trips, by_route[route], now)
+        vehicles.extend(v for v in reconcile(trips, by_route[route], now, matches)
                         if v["source"] == "estimated" and v["calls"][0]["arrival"] <= now + 90
                         and v["calls"][-1]["departure"] >= now - 15)
     used = {v["shape"] for v in vehicles}
-    return {"vehicles": vehicles, "shapes": {key: shapes[key] for key in used}, "updatedAt": captured, "now": time.time()}
+    return {"vehicles": vehicles, "shapes": {key: shapes[key] for key in used}, "updatedAt": captured,
+            "now": now if replay else time.time(), "replay": replay}

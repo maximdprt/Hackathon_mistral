@@ -35,20 +35,24 @@ class ClickHouse:
         self.auth = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
 
     def query(self, sql, data=None, token=None):
-        headers = {"Authorization": self.auth}
+        # Réponses compressées (gzip) : les instantanés PRIM et les horaires pèsent plusieurs Mo
+        headers = {"Authorization": self.auth, "Accept-Encoding": "gzip"}
         url = self.url
         if data is not None:
-            params = {"query": sql, "wait_end_of_query": "1"}
+            params = {"query": sql, "wait_end_of_query": "1", "enable_http_compression": "1"}
             if token:
                 params["insert_deduplication_token"] = token
             url += "?" + urlencode(params)
             headers["Content-Encoding"] = "gzip"
         else:
             data = sql.encode()
-            url += "?wait_end_of_query=1"
+            url += "?wait_end_of_query=1&enable_http_compression=1"
         request = Request(url, data=data, headers=headers)
         with build_opener(NoRedirect()).open(request, timeout=180) as response:
-            return response.read().decode()
+            body = response.read()
+            if response.headers.get("Content-Encoding") == "gzip":
+                body = gzip.decompress(body)
+            return body.decode()
 
 
 def identifier(name):

@@ -11,6 +11,7 @@ import { PhotoBuildingsLayer } from './buildings3d';
 import { sunPosition } from './sun';
 import { Transport } from './transport';
 import { setupTabs, setupChat, setupAlerts } from './panel';
+import { mapPadding } from './layout';
 
 const PARIS: [number, number] = [2.3488, 48.8534];
 
@@ -27,18 +28,17 @@ const PLACES: Place[] = [
   { name: 'Vue d’ensemble', center: [2.322, 48.858], zoom: 14, pitch: 62, bearing: -18 },
 ];
 
-// Les bâtiments BD TOPO couvrent toute la France : quelques centres-villes pour commencer
-const CITIES: Place[] = [
-  { name: 'Paris', center: [2.3488, 48.8566], zoom: 15.4, pitch: 64, bearing: -20 },
-  { name: 'Lyon', center: [4.8565, 45.7605], zoom: 15.6, pitch: 68, bearing: -60 },
-  { name: 'Marseille', center: [5.3698, 43.2950], zoom: 15.6, pitch: 66, bearing: 60 },
-  { name: 'Toulouse', center: [1.4440, 43.6045], zoom: 15.8, pitch: 64, bearing: 20 },
-  { name: 'Bordeaux', center: [-0.5715, 44.8410], zoom: 15.8, pitch: 64, bearing: 100 },
-  { name: 'Lille', center: [3.0700, 50.6360], zoom: 15.8, pitch: 64, bearing: -20 },
-  { name: 'Strasbourg', center: [7.7510, 48.5818], zoom: 16.2, pitch: 66, bearing: 30 },
-  { name: 'Nice', center: [7.2700, 43.6965], zoom: 15.6, pitch: 66, bearing: 10 },
-  { name: 'Nantes', center: [-1.5560, 47.2135], zoom: 15.8, pitch: 64, bearing: -30 },
-  { name: 'Mont-Saint-Michel', center: [-1.5115, 48.6361], zoom: 16.6, pitch: 66, bearing: 160 },
+// Villes dont le réseau est chargé (Paris en temps réel, les autres en GTFS avec véhicules simulés)
+const CITIES: { name: string; center: [number, number]; zoom: number }[] = [
+  { name: 'Paris', center: [2.3488, 48.8566], zoom: 13.4 },
+  { name: 'Lyon', center: [4.8467, 45.7578], zoom: 13.2 },
+  { name: 'Bordeaux', center: [-0.5792, 44.8378], zoom: 13.2 },
+  { name: 'Toulouse', center: [1.4442, 43.6047], zoom: 13.2 },
+  { name: 'Lille', center: [3.0573, 50.6292], zoom: 13.2 },
+  { name: 'Nantes', center: [-1.5536, 47.2184], zoom: 13.2 },
+  { name: 'Rennes', center: [-1.6778, 48.1173], zoom: 13.4 },
+  { name: 'Montpellier', center: [3.8767, 43.6108], zoom: 13.2 },
+  { name: 'Nice', center: [7.262, 43.7102], zoom: 13.2 },
 ];
 
 // ---------------- État ----------------
@@ -60,8 +60,11 @@ function currentHour() {
   return d.getHours() + d.getMinutes() / 60;
 }
 
+/** Jour affiché (AAAA-MM-JJ) quand on rejoue une autre journée ; null = aujourd'hui. */
+let replayDay: string | null = null;
+
 function dateAtHour(hour: number) {
-  const d = new Date();
+  const d = replayDay ? new Date(`${replayDay}T00:00:00`) : new Date();
   d.setHours(Math.floor(hour), Math.round((hour % 1) * 60), 0, 0);
   return d;
 }
@@ -102,6 +105,8 @@ const photoBuildings = new PhotoBuildingsLayer();
 const transport = new Transport(map, {
   status: $('#tr-status'), selection: $('#tr-selection'), follow: $('#tr-follow') as HTMLButtonElement,
   alerts: $('#tr-alerts'), modes: $('#tr-modes'), count: $('#tr-count'),
+  // Le suivi d'un trajet validé ramène au direct : on remet l'interface d'accord
+  onReplayChange: (at) => { if (at === null) goLive(); },
 }, 'labels-streets');
 
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true, showZoom: true }), 'bottom-right');
@@ -179,41 +184,33 @@ function $(sel: string) {
 function setupUi() {
   const hour = $('#hour') as HTMLInputElement;
   const live = $('#live') as HTMLInputElement;
+  const day = $('#replay-day') as HTMLSelectElement;
   hour.addEventListener('input', () => {
     state.hour = Number(hour.value);
     state.live = false;
     live.checked = false;
     applyAmbience();
   });
+  // Relâchement du curseur : on rejoue les rames à cette heure (une requête, pas une par pixel)
+  hour.addEventListener('change', () => updateReplay());
   live.addEventListener('change', () => {
-    state.live = live.checked;
-    if (state.live) {
-      state.hour = currentHour();
-      applyAmbience();
-    }
+    if (live.checked) goLive();
+    else { state.live = false; updateReplay(); }
+  });
+  day.addEventListener('change', () => {
+    replayDay = day.value === todayKey() ? null : day.value;
+    state.live = false;
+    live.checked = false;
+    applyAmbience();
+    updateReplay();
   });
   setInterval(() => {
     if (!state.live) return;
     state.hour = currentHour();
     applyAmbience();
   }, 60000);
-
-  const exag = $('#exaggeration') as HTMLInputElement;
-  exag.addEventListener('input', () => {
-    state.exaggeration = Number(exag.value);
-    $('#exaggeration-value').textContent = `×${state.exaggeration.toFixed(1)}`;
-    if (map.getTerrain()) map.setTerrain({ source: 'dem', exaggeration: state.exaggeration });
-  });
-
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-color-mode]')) {
-    btn.addEventListener('click', () => {
-      state.colorMode = btn.dataset.colorMode as ColorMode;
-      document.querySelectorAll('[data-color-mode]').forEach((b) => b.classList.toggle('active', b === btn));
-      map.setPaintProperty('buildings', 'fill-extrusion-color', buildingColor(state.colorMode, state.palette!, state.night));
-      $('#legend-height').hidden = state.colorMode !== 'hauteur';
-      $('#legend-usage').hidden = state.colorMode !== 'usage';
-    });
-  }
+  void loadReplayRange();
+  setInterval(() => void loadReplayRange(), 120000);
 
   const toggles: Record<string, string[]> = {
     buildings: ['buildings', 'buildings-flat'],
@@ -251,19 +248,17 @@ function setupUi() {
     });
   }
 
-  const addChips = (container: HTMLElement, list: Place[]) => {
-    for (const place of list) {
-      const b = document.createElement('button');
-      b.textContent = place.name;
-      b.addEventListener('click', () => { stopTour(); stopOrbit(); void enterCity(place); });
-      container.appendChild(b);
-    }
-  };
-  addChips($('#places'), PLACES);
-  addChips($('#cities'), CITIES);
-  setupSearch();
+  for (const city of CITIES) {
+    const b = document.createElement('button');
+    b.textContent = city.name;
+    b.addEventListener('click', () => {
+      stopTour();
+      stopOrbit();
+      map.flyTo({ center: city.center, zoom: city.zoom, pitch: 55, bearing: map.getBearing(), padding: mapPadding(), duration: 4500, essential: true });
+    });
+    $('#cities').appendChild(b);
+  }
 
-  $('#free-view').addEventListener('click', () => freeView());
   $('#tour').addEventListener('click', () => (touring ? stopTour() : startTour()));
   $('#orbit').addEventListener('click', () => (orbiting ? stopOrbit() : startOrbit()));
   $('#panel-toggle').addEventListener('click', () => $('#panel').classList.toggle('collapsed'));
@@ -271,126 +266,86 @@ function setupUi() {
   map.on('touchstart', () => { stopTour(); stopOrbit(); });
 }
 
-// ---------------- Recherche de commune / adresse (géocodage IGN) ----------------
-interface GeocodeResult { x: number; y: number; fulltext: string; kind?: string; poiType?: string[] }
+// ---------------- Replay de la journée (captures PRIM enregistrées dans ClickHouse) ----------------
+interface ReplayDay { day: string; start: number; end: number; count: number }
+let replayDays: ReplayDay[] = [];
 
-function setupSearch() {
-  const input = $('#search') as HTMLInputElement;
-  const list = $('#search-results');
-  let timer = 0;
-  let controller: AbortController | null = null;
-  let results: GeocodeResult[] = [];
-
-  const go = (r: GeocodeResult) => {
-    stopTour();
-    stopOrbit();
-    const isCity = r.poiType?.includes('commune') || r.kind === 'municipality';
-    map.flyTo({ center: [r.x, r.y], zoom: isCity ? 15.4 : 17, pitch: 65, bearing: map.getBearing(), duration: 5000, essential: true });
-    input.value = r.fulltext;
-    list.hidden = true;
-  };
-
-  const render = () => {
-    list.replaceChildren(...results.map((r) => {
-      const li = document.createElement('li');
-      li.textContent = r.fulltext;
-      li.addEventListener('mousedown', (e) => { e.preventDefault(); go(r); });
-      return li;
-    }));
-    list.hidden = results.length === 0;
-  };
-
-  input.addEventListener('input', () => {
-    clearTimeout(timer);
-    const text = input.value.trim();
-    if (text.length < 2) { results = []; render(); return; }
-    timer = window.setTimeout(async () => {
-      controller?.abort();
-      controller = new AbortController();
-      try {
-        const url = `https://data.geopf.fr/geocodage/completion?text=${encodeURIComponent(text)}&type=PositionOfInterest,StreetAddress&maximumResponses=6`;
-        const res = await fetch(url, { signal: controller.signal });
-        results = ((await res.json()).results ?? []) as GeocodeResult[];
-        render();
-      } catch {
-        // requête annulée ou réseau indisponible
-      }
-    }, 200);
-  });
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && results[0]) go(results[0]);
-    if (e.key === 'Escape') list.hidden = true;
-  });
-  input.addEventListener('blur', () => (list.hidden = true));
-  input.addEventListener('focus', () => (list.hidden = results.length === 0));
+function todayKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+const clockText = (t: number) => new Date(t * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 
-// ---------------- Mode ville : tout est préchargé en qualité maximale, puis le rendu ne change plus ----------------
-const CITY_RADIUS = 1300; // m autour du point choisi (≈ 2,6 × 2,6 km préchargés en z16 + orthophotos)
-let cityBusy = false;
-
-function waitIdle(timeout = 10000) {
-  return new Promise<void>((resolve) => {
-    const t = setTimeout(resolve, timeout);
-    map.once('idle', () => { clearTimeout(t); resolve(); });
-  });
-}
-
-function offset([lng, lat]: [number, number], east: number, north: number): [number, number] {
-  return [lng + east / (111320 * Math.cos((lat * Math.PI) / 180)), lat + north / 110574];
-}
-
-async function enterCity(place: Place) {
-  if (cityBusy) return;
-  cityBusy = true;
-  const loader = $('#loader');
-  const text = $('#loader-text');
-  const progress = $('#loader-progress');
-  text.textContent = `Chargement de ${place.name} en qualité maximale…`;
-  progress.textContent = '';
-  loader.classList.remove('hidden');
+async function loadReplayRange() {
   try {
-    map.setMaxBounds(null);
-    map.setMinZoom(4);
-    photoBuildings.lock(place.center, CITY_RADIUS);
-    // 1. Tuiles de la carte (bâtiments, relief, photo aérienne) sur toute la zone : 9 points de vue
-    const steps = [-1, 0, 1];
-    let k = 0;
-    for (const dy of steps) for (const dx of steps) {
-      progress.textContent = `Carte ${++k}/9`;
-      map.jumpTo({ center: offset(place.center, dx * CITY_RADIUS * 0.6, dy * CITY_RADIUS * 0.6), zoom: 15.6, pitch: 0, bearing: 0 });
-      await waitIdle(5000);
-    }
-    // 2. Bâtiments photoréalistes (géométrie z16 + orthophotos) de toute la zone
-    map.jumpTo({ center: place.center, zoom: place.zoom, pitch: place.pitch, bearing: place.bearing });
-    await photoBuildings.preload((done, total) => (progress.textContent = `Bâtiments ${done}/${total}`));
-    await waitIdle(10000);
-    // 3. La caméra reste dans la zone préchargée et au-dessus du zoom des façades photo
-    const sw = offset(place.center, -CITY_RADIUS * 1.15, -CITY_RADIUS * 1.15);
-    const ne = offset(place.center, CITY_RADIUS * 1.15, CITY_RADIUS * 1.15);
-    map.setMaxBounds([sw, ne]);
-    map.setMinZoom(15);
-    ($('#free-view') as HTMLButtonElement).hidden = false;
-  } finally {
-    loader.classList.add('hidden');
-    cityBusy = false;
-    applyAmbience();
+    const res = await fetch('/api/paris/replay/range');
+    if (!res.ok) return;
+    replayDays = ((await res.json()) as { days: ReplayDay[] }).days ?? [];
+  } catch {
+    return;
+  }
+  const select = $('#replay-day') as HTMLSelectElement;
+  const current = replayDay ?? todayKey();
+  const days = replayDays.map((d) => d.day);
+  if (!days.includes(todayKey())) days.push(todayKey());
+  days.sort();
+  select.replaceChildren(...days.map((d) => {
+    const o = document.createElement('option');
+    o.value = d;
+    o.textContent = d === todayKey() ? 'Aujourd’hui' : new Date(`${d}T12:00:00`).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+    return o;
+  }));
+  select.value = current;
+  select.hidden = days.length <= 1;
+  if (!state.live) updateReplayInfo();
+}
+
+/** Instant (horodatage Unix) correspondant au curseur et au jour choisis. */
+function chosenInstant() {
+  return dateAtHour(state.hour).getTime() / 1000;
+}
+
+function updateReplayInfo(text?: string) {
+  const info = $('#replay-info');
+  if (text) { info.textContent = text; return; }
+  const d = replayDays.find((x) => x.day === (replayDay ?? todayKey()));
+  info.textContent = d ? `Captures PRIM disponibles ce jour : de ${clockText(d.start)} à ${clockText(d.end)}.`
+    : 'Aucune capture PRIM enregistrée ce jour.';
+}
+
+function updateReplay() {
+  if (state.live) { transport.setReplay(null); return; }
+  const at = chosenInstant();
+  const d = replayDays.find((x) => x.day === (replayDay ?? todayKey()));
+  if (at > Date.now() / 1000 - 60) {
+    transport.setReplay(null);
+    updateReplayInfo('Heure à venir : ambiance de cette heure, rames en temps réel.');
+  } else if (d && at >= d.start - 300 && at <= d.end + 300) {
+    transport.setReplay(at);
+    updateReplayInfo(`Replay à ${clockText(at)} · captures de ${clockText(d.start)} à ${clockText(d.end)}. Recoche « Temps réel » pour revenir au direct.`);
+  } else {
+    transport.setReplay(null);
+    updateReplayInfo(d ? `Pas de capture PRIM à ${clockText(at)} (disponible de ${clockText(d.start)} à ${clockText(d.end)}) : rames en temps réel.`
+      : 'Aucune capture PRIM ce jour : rames en temps réel.');
   }
 }
 
-function freeView() {
-  photoBuildings.unlock();
-  map.setMaxBounds(null);
-  map.setMinZoom(4);
-  ($('#free-view') as HTMLButtonElement).hidden = true;
-  map.easeTo({ zoom: Math.min(map.getZoom(), 14), pitch: 60, duration: 1500 });
+function goLive() {
+  state.live = true;
+  replayDay = null;
+  ($('#live') as HTMLInputElement).checked = true;
+  const select = $('#replay-day') as HTMLSelectElement;
+  if (select.options.length) select.value = todayKey();
+  state.hour = currentHour();
+  applyAmbience();
+  transport.setReplay(null);
+  updateReplayInfo('Décoche « Temps réel » et choisis une heure pour rejouer les rames de la journée.');
 }
 
 // ---------------- Visite guidée & orbite ----------------
 let touring = false;
 let tourIndex = 0;
 function startTour() {
-  freeView();
   touring = true;
   $('#tour').classList.add('active');
   const next = () => {
@@ -493,8 +448,8 @@ function updateStats() {
 
 // ---------------- Démarrage ----------------
 setupUi();
-const alerts = setupAlerts();
-setupChat(map);
+const alerts = setupAlerts(transport);
+setupChat(map, transport);
 setupTabs((tab) => { if (tab === 'alertes') void alerts.refresh(); });
 ($('#live') as HTMLInputElement).checked = state.live;
 map.on('load', () => {

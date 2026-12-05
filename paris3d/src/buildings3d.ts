@@ -350,6 +350,169 @@ void main() {
   fragColor = vec4(col, 1.0);
 }`;
 
+// Façades détaillées : trois styles selon la hauteur réelle du bâtiment.
+//  - immeubles parisiens (≈ 12–35 m) : pierre de taille (joints), rez-de-chaussée en bossage avec vitrines
+//    et stores colorés, balcons filants en fer forgé aux 2e et 5e étages, comble mansardé en zinc avec lucarnes ;
+//  - tours (> 40 m) : mur-rideau vitré, montants et nez de dalle, reflet du ciel et du soleil ;
+//  - petits bâtiments : enduit, fenêtres simples.
+// Partout : patine (coulures, salissures au pied), légère variation de teinte par bâtiment, fenêtres
+// allumées la nuit (commerces plus lumineux). En cas d'échec de compilation, FS (plus simple) est utilisé.
+const FS_RICH = `#version 300 es
+precision highp float;
+in vec2 v_uv;
+in float v_h;
+in float v_top;
+in float v_u;
+in vec3 v_n;
+flat in int v_kind;
+in float v_seed;
+uniform sampler2D u_ortho;
+uniform float u_hasOrtho;
+uniform vec3 u_sun;
+uniform vec3 u_light;
+uniform float u_ambient;
+uniform float u_diffuse;
+uniform float u_night;
+uniform vec3 u_wallA;
+uniform vec3 u_wallB;
+uniform vec3 u_wallC;
+uniform vec3 u_roof;
+uniform vec3 u_lit;
+uniform vec3 u_glass;
+out vec4 fragColor;
+
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+void main() {
+  vec3 n = normalize(v_n);
+  float diff = max(dot(n, u_sun), 0.0);
+  vec3 col;
+  if (v_kind == 2) {
+    vec3 base = u_hasOrtho > 0.5 ? texture(u_ortho, v_uv).rgb : u_roof;
+    // toits : léger contraste et désaturation pour fondre l'orthophoto dans l'éclairage de la scène
+    float l = dot(base, vec3(0.299, 0.587, 0.114));
+    base = mix(vec3(l), base, 0.88);
+    col = base * (u_ambient + u_diffuse * 0.9) * 1.05;
+    col = mix(col, col * vec3(0.55, 0.62, 0.85), u_night * 0.5);
+    fragColor = vec4(col, 1.0);
+    return;
+  }
+
+  // teinte du bâtiment : palette de l'ambiance + variation propre
+  vec3 wall = v_seed < 0.4 ? u_wallA : (v_seed < 0.75 ? u_wallB : u_wallC);
+  wall *= 0.92 + 0.16 * fract(v_seed * 7.13);
+  bool tower = v_top > 40.0;
+  bool parisian = !tower && v_top >= 12.0 && v_top <= 36.0 && v_kind == 0;
+  if (parisian) wall = mix(wall, vec3(0.86, 0.80, 0.69) * (0.94 + 0.12 * fract(v_seed * 3.7)), 0.45); // pierre calcaire
+  if (tower) wall = mix(wall, vec3(0.56, 0.62, 0.70), 0.55);
+
+  vec3 c = wall;
+  float emiss = 0.0;
+  float spec = 0.0;
+  float floorH = tower ? 3.7 : 3.2;
+  float fl = floor(v_h / floorH);
+  float fy = fract(v_h / floorH);
+
+  if (v_kind == 0 && v_h > 0.0 && v_h < v_top - 0.3) {
+    if (tower) {
+      // mur-rideau : vitrage continu, montants verticaux tous les 1,5 m, nez de dalle à chaque étage
+      float colW = 1.5;
+      float fx = fract(v_u / colW);
+      float ci = floor(v_u / colW);
+      bool mullion = fx < 0.06 || fx > 0.94;
+      bool slab = fy < 0.12;
+      float r = hash(vec2(ci, fl + v_seed * 31.0));
+      vec3 sky = mix(u_glass * 0.6, u_glass * 1.35 + vec3(0.05, 0.07, 0.1), clamp(fy * 0.8 + 0.2 * r, 0.0, 1.0));
+      if (mullion || slab) c = mix(wall, vec3(0.75, 0.78, 0.82), 0.5) * (slab ? 0.8 : 0.95);
+      else {
+        c = sky * (0.85 + 0.25 * noise(vec2(v_u * 0.08, v_h * 0.05) + v_seed * 9.0));
+        spec = pow(diff, 6.0) * 0.55;
+        float on = step(hash(vec2(ci * 0.37 + v_seed * 13.0, fl * 1.9)), 0.33);
+        emiss = u_night * on * (0.45 + 0.4 * r);
+      }
+    } else {
+      float colW = parisian ? 3.0 : 3.3;
+      float ci = floor(v_u / colW);
+      float fx = fract(v_u / colW);
+      bool groundFloor = fl < 1.0 && v_top > 7.0;
+      bool mansard = parisian && v_h > v_top - floorH;
+      if (groundFloor) {
+        // rez-de-chaussée : vitrines larges, bossage (joints horizontaux marqués) entre elles
+        bool shop = fx > 0.08 && fx < 0.92 && fy > 0.05 && fy < 0.72;
+        if (shop) {
+          float r = hash(vec2(ci + v_seed * 41.0, 2.0));
+          c = u_glass * (0.35 + 0.2 * r);
+          emiss = u_night * step(0.25, r) * (0.75 + 0.25 * r);
+        } else {
+          if (fract(v_h / 0.5) < 0.08) c *= 0.84;
+          // store de commerce (un sur deux environ), couleur par vitrine
+          if (fy > 0.74 && fy < 0.86 && fx > 0.06 && fx < 0.94) {
+            float a = hash(vec2(ci + v_seed * 19.0, 7.0));
+            vec3 awning = a < 0.33 ? vec3(0.55, 0.12, 0.12) : (a < 0.66 ? vec3(0.13, 0.30, 0.22) : vec3(0.12, 0.17, 0.33));
+            if (a < 0.55) c = awning * (0.85 + 0.3 * step(0.5, fract(v_u * 1.6)));
+          }
+        }
+      } else if (mansard) {
+        // comble mansardé : zinc gris-bleu à joints debout, lucarnes une travée sur deux
+        c = vec3(0.42, 0.47, 0.53) * (0.9 + 0.1 * step(0.5, fract(v_u * 2.0)));
+        bool dormer = mod(ci, 2.0) < 1.0 && fx > 0.33 && fx < 0.67 && fy > 0.12 && fy < 0.7;
+        if (dormer) {
+          float r = hash(vec2(ci, fl + v_seed * 7.0));
+          c = u_glass * (0.5 + 0.3 * r);
+          emiss = u_night * step(hash(vec2(ci * 2.3, v_seed * 5.0)), 0.4) * 0.7;
+        }
+      } else {
+        bool win = parisian ? (fx > 0.3 && fx < 0.7 && fy > 0.12 && fy < 0.88)
+                            : (fx > 0.29 && fx < 0.71 && fy > 0.16 && fy < 0.86);
+        if (parisian && fract(v_h / 0.55) < 0.05) c *= 0.95; // joints de la pierre de taille
+        if (win) {
+          float r = hash(vec2(ci + v_seed * 57.0, fl));
+          float grad = (fy - 0.12) / 0.76;
+          vec3 glass = u_glass * (0.5 + 0.38 * grad + 0.22 * r);
+          if (hash(vec2(ci * 3.1, fl + v_seed * 17.0)) < 0.22) glass *= 0.55; // rideaux / volets
+          // petits-bois : croisillon des fenêtres anciennes
+          if (parisian && (abs(fx - 0.5) < 0.012 || abs(fract(fy * 3.0) - 0.5) > 0.47)) glass = mix(glass, wall, 0.7);
+          c = glass;
+          spec = pow(diff, 10.0) * 0.25;
+          float on = step(hash(vec2(ci * 1.7 + v_seed * 13.0, fl * 3.1)), 0.42);
+          emiss = u_night * on * (0.6 + 0.4 * r);
+          float edge = min(min(fx - 0.3, 0.7 - fx), min(fy - 0.12, 0.88 - fy));
+          if (edge < 0.025) c = mix(c, wall * 1.1, 0.85); // chambranle clair
+        } else if (fy < 0.05) {
+          c *= 0.86; // bandeau entre étages
+        }
+        // balcons filants en fer forgé aux 2e et 5e étages (barreaux devant le bas des fenêtres)
+        if (parisian && (fl == 2.0 || fl == 5.0) && fy > 0.06 && fy < 0.36) {
+          bool rail = fy > 0.32 || fy < 0.09 || fract(v_u * 7.0) < 0.28;
+          if (rail) c = vec3(0.08, 0.08, 0.09);
+          else c *= 0.82;
+        } else if (!parisian && fy > 0.86 && fy < 0.92 && fx > 0.25 && fx < 0.75) {
+          c *= 0.7; // appui de fenêtre
+        }
+      }
+    }
+  }
+  // corniche sous le toit
+  if (v_h > v_top - 0.5) c *= 0.8;
+  if (parisian && abs(v_h - (v_top - floorH)) < 0.25) c = wall * 1.12; // corniche saillante sous le comble
+
+  // patine : coulures verticales et salissures au pied
+  float grime = noise(vec2(v_u * 0.9 + v_seed * 50.0, v_h * 0.08));
+  c *= 0.9 + 0.12 * grime;
+  c *= mix(0.86, 1.0, clamp(v_h / 5.0, 0.0, 1.0));
+
+  col = c * (u_ambient + u_diffuse * diff * u_light) + u_light * spec * (1.0 - u_night);
+  // occlusion ambiante au pied des façades
+  col *= mix(0.55, 1.0, clamp((v_h + 1.0) / 7.0, 0.0, 1.0));
+  col += u_lit * emiss;
+  fragColor = vec4(col, 1.0);
+}`;
+
 // ---------------------------------------------------------------- calque
 
 const hex = (c: string): [number, number, number] => {
@@ -433,11 +596,22 @@ export class PhotoBuildingsLayer implements CustomLayerInterface {
       if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) ?? 'shader');
       return s;
     };
-    const p = gl.createProgram()!;
-    gl.attachShader(p, sh(gl.VERTEX_SHADER, VS));
-    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS));
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'link');
+    const build = (fs: string) => {
+      const p = gl.createProgram()!;
+      gl.attachShader(p, sh(gl.VERTEX_SHADER, VS));
+      gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'link');
+      return p;
+    };
+    let p: WebGLProgram;
+    try {
+      p = build(FS_RICH);
+    } catch (error) {
+      // Pilote graphique capricieux : on garde les façades simples plutôt que rien
+      console.warn('[bâtiments] shader détaillé indisponible, façades simples', error);
+      p = build(FS);
+    }
     this.program = p;
     for (const u of ['u_matrix', 'u_exag', 'u_ortho', 'u_hasOrtho', 'u_sun', 'u_light', 'u_ambient', 'u_diffuse', 'u_night',
       'u_wallA', 'u_wallB', 'u_wallC', 'u_roof', 'u_lit', 'u_glass']) this.loc[u] = gl.getUniformLocation(p, u);
