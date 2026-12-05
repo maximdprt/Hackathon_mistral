@@ -28,6 +28,22 @@ MISTRAL_API_KEY=ta_cle_ici
 - Faire `git pull origin main` régulièrement pour rester à jour
 - Ne jamais commiter de secrets (`.env`, clés API)
 
+## Lancer Paris 3D + transports en direct (branche maxim)
+
+Carte 3D de Corentin (`paris3d/`) avec les transports de Clément (`app.py`) et les modèles GLB (`paris3d/public/models/`).
+
+```bash
+# 1. .env à la racine (voir .env.example) : PRIM_KEY, MISTRAL_API_KEY, CLICKHOUSE_*
+# 2. Collecteur PRIM (UNE seule instance pour toute l'équipe, capture toutes les 3 min)
+python import_clickhouse.py --watch-prim 180
+# 3. Backend transports (http://127.0.0.1:8765)
+python app.py
+# 4. Carte 3D (http://127.0.0.1:5173, proxy /api -> 8765)
+cd paris3d && npm install && npm run dev
+```
+
+L'écran de chargement attend la carte, les modèles 3D, le réseau et les véhicules. Ensuite, tout est prêt : les véhicules sont précalculés en continu par `app.py`.
+
 ## Équipe
 
 | Nom | Rôle |
