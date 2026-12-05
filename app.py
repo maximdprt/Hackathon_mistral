@@ -381,6 +381,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(body, "application/json", compress=True)
         elif path == "/paris":
             self.reply((ROOT / "web/paris.html").read_bytes(), "text/html; charset=utf-8")
+        elif path in {"/api/network", "/api/live"} and NETWORK is None:
+            self.send_error(503, "Prototype T6 indisponible : ZIP GTFS absent")
         elif path in {"/api/network", "/api/live"}:
             if path == "/api/network":
                 _, _, stops, shapes, _, _ = NETWORK
@@ -414,9 +416,13 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     path = Path(setting("GTFS_ZIP", str(Path.home() / "Downloads/IDFM-gtfs.zip"))).expanduser()
-    if not path.is_file():
-        raise SystemExit("Indique le chemin du ZIP IDFM dans GTFS_ZIP dans le .env.")
-    NETWORK = load_network(path)
     port = int(setting("PORT", "8765"))
-    print(f"T6 : http://127.0.0.1:{port}", flush=True)
+    if path.is_file():
+        NETWORK = load_network(path)
+        print(f"T6 : http://127.0.0.1:{port}", flush=True)
+    else:
+        # La vue Paris (/paris) lit ClickHouse et n'a pas besoin du ZIP ; seul le prototype T6 en dépend.
+        NETWORK = None
+        print("ZIP GTFS absent (GTFS_ZIP) : prototype T6 désactivé, vue Paris disponible.", flush=True)
+    print(f"Paris : http://127.0.0.1:{port}/paris", flush=True)
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
