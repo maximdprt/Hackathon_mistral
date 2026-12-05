@@ -10,6 +10,7 @@ import { buildStyle, buildingColor, skySpec, type ColorMode, HEIGHT, STREET_FADE
 import { PhotoBuildingsLayer } from './buildings3d';
 import { sunPosition } from './sun';
 import { Transport } from './transport';
+import { setupTabs, setupChat, setupAlerts } from './panel';
 
 const PARIS: [number, number] = [2.3488, 48.8534];
 
@@ -492,10 +493,15 @@ function updateStats() {
 
 // ---------------- Démarrage ----------------
 setupUi();
+const alerts = setupAlerts();
+setupChat(map);
+setupTabs((tab) => { if (tab === 'alertes') void alerts.refresh(); });
 ($('#live') as HTMLInputElement).checked = state.live;
 map.on('load', () => {
   map.addLayer(photoBuildings, 'tree-trunks');
   transport.start();
+  // Couches par défaut = état des cases (seulement façades photo + photo aérienne)
+  for (const input of document.querySelectorAll<HTMLInputElement>('[data-toggle]')) input.dispatchEvent(new Event('change'));
   applyAmbience();
   setupInspector();
   updateStats();

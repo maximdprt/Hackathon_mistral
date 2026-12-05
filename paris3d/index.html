@@ -25,18 +25,13 @@
       </header>
 
       <div class="panel-body">
-        <section>
-          <div class="row between">
-            <span class="label">Heure</span>
-            <span id="clock" class="mono">--:--</span>
-          </div>
-          <input id="hour" type="range" min="0" max="23.99" step="0.05" value="12" />
-          <div class="row between small">
-            <label class="check"><input id="live" type="checkbox" checked /> Temps réel</label>
-            <span id="sun-info" class="mono muted"></span>
-          </div>
-        </section>
+        <nav class="tabs" role="tablist" aria-label="Sections">
+          <button role="tab" data-tab="carte" aria-selected="true">Carte</button>
+          <button role="tab" data-tab="chat" aria-selected="false">Assistant</button>
+          <button role="tab" data-tab="alertes" aria-selected="false">Alertes <span id="alert-count" class="count" hidden></span></button>
+        </nav>
 
+        <div class="tab" id="tab-carte">
         <section id="transport">
           <div class="row between">
             <span class="label">Transports en direct</span>
@@ -49,6 +44,37 @@
           <div id="tr-alerts" class="small tr-alerts"></div>
         </section>
 
+        <section class="legacy" hidden>
+          <span class="label">Rechercher une ville ou une adresse</span>
+          <div class="search">
+            <input id="search" type="search" placeholder="Lyon, Bordeaux, 12 rue de Rivoli…" autocomplete="off" />
+            <ul id="search-results" hidden></ul>
+          </div>
+          <span class="label">Villes</span>
+          <div id="cities" class="chips"></div>
+          <span class="label">Paris</span>
+          <div id="places" class="chips"></div>
+          <div class="row gap">
+            <button id="free-view" class="action" hidden>⤢ Vue libre</button>
+            <button id="tour" class="action">▶ Visite guidée</button>
+            <button id="orbit" class="action">⟳ Orbite</button>
+          </div>
+        </section>
+
+        <section>
+          <div class="row between">
+            <span class="label">Heure</span>
+            <span id="clock" class="mono">--:--</span>
+          </div>
+          <input id="hour" type="range" min="0" max="23.99" step="0.05" value="12" />
+          <div class="row between small">
+            <label class="check"><input id="live" type="checkbox" checked /> Temps réel</label>
+            <span id="sun-info" class="mono muted"></span>
+          </div>
+        </section>
+
+        <details class="advanced">
+          <summary>Réglages de la carte</summary>
         <section>
           <span class="label">Couleur des bâtiments</span>
           <div class="segmented">
@@ -69,7 +95,6 @@
             <span><i style="background:#ffb703"></i>Monument</span>
           </div>
         </section>
-
         <section>
           <div class="row between">
             <span class="label">Exagération du relief</span>
@@ -77,38 +102,49 @@
           </div>
           <input id="exaggeration" type="range" min="1" max="5" step="0.1" value="1.5" />
         </section>
-
         <section class="toggles">
           <span class="label">Couches</span>
-          <label class="check"><input type="checkbox" data-toggle="buildings" checked /> Bâtiments 3D <em>IGN BD TOPO</em></label>
+          <label class="check"><input type="checkbox" data-toggle="buildings" /> Bâtiments 3D <em>IGN BD TOPO</em></label>
           <label class="check"><input type="checkbox" data-toggle="detail" checked /> Façades &amp; toits photo <em>zoom 15+</em></label>
           <label class="check"><input type="checkbox" data-toggle="photo" checked /> Photo aérienne <em>IGN 20 cm</em></label>
-          <label class="check"><input type="checkbox" data-toggle="trees" checked /> Arbres 3D <em>Paris</em></label>
-          <label class="check"><input type="checkbox" data-toggle="eiffel" checked /> Tour Eiffel détaillée</label>
-          <label class="check"><input type="checkbox" data-toggle="terrain" checked /> Relief du terrain <em>LiDAR</em></label>
-          <label class="check"><input type="checkbox" data-toggle="hillshade" checked /> Ombrage du relief</label>
+          <label class="check"><input type="checkbox" data-toggle="trees" /> Arbres 3D <em>Paris</em></label>
+          <label class="check"><input type="checkbox" data-toggle="eiffel" /> Tour Eiffel détaillée</label>
+          <label class="check"><input type="checkbox" data-toggle="terrain" /> Relief du terrain <em>LiDAR</em></label>
+          <label class="check"><input type="checkbox" data-toggle="hillshade" /> Ombrage du relief</label>
           <label class="check"><input type="checkbox" data-toggle="dxf" /> Plan CAD <em>paris.dxf · IDF</em></label>
-          <label class="check"><input type="checkbox" data-toggle="labels" checked /> Libellés</label>
+          <label class="check"><input type="checkbox" data-toggle="labels" /> Libellés</label>
         </section>
-
-        <section>
-          <span class="label">Rechercher une ville ou une adresse</span>
-          <div class="search">
-            <input id="search" type="search" placeholder="Lyon, Bordeaux, 12 rue de Rivoli…" autocomplete="off" />
-            <ul id="search-results" hidden></ul>
-          </div>
-          <span class="label">Villes</span>
-          <div id="cities" class="chips"></div>
-          <span class="label">Paris</span>
-          <div id="places" class="chips"></div>
-          <div class="row gap">
-            <button id="free-view" class="action" hidden>⤢ Vue libre</button>
-            <button id="tour" class="action">▶ Visite guidée</button>
-            <button id="orbit" class="action">⟳ Orbite</button>
-          </div>
-        </section>
-
         <p id="stats" class="mono small muted"></p>
+        </details>
+        </div>
+
+        <div class="tab" id="tab-chat" hidden>
+          <div id="chat-log" role="log" aria-live="polite">
+            <div id="chat-welcome">
+              <div class="spark">✦</div>
+              <h2>Où veux-tu aller&nbsp;?</h2>
+              <p>Itinéraires, durées prévues, affluence et perturbations en Île-de-France.</p>
+              <div class="prompts">
+                <button>De Gare de l’Est à La Défense vers 18h, le plus fiable</button>
+                <button>Y a-t-il des perturbations sur la ligne 13 ?</button>
+                <button>De Bastille à Saint-Lazare à 8h30, je veux une place assise</button>
+              </div>
+            </div>
+          </div>
+          <form id="chat-form">
+            <div class="composer">
+              <textarea id="chat-q" rows="1" maxlength="1600" placeholder="Demande un trajet, une ligne, une alerte…" aria-label="Ta question"></textarea>
+              <button id="chat-send" aria-label="Envoyer">↑</button>
+            </div>
+            <div class="composer-foot"><span id="chat-status" class="small muted">Mistral Large 4 · prévisions par segment · validation humaine</span><button type="button" id="chat-new" class="linkish">Nouvelle discussion</button></div>
+          </form>
+        </div>
+
+        <div class="tab" id="tab-alertes" hidden>
+          <div class="row between"><span class="label">Info trafic en direct</span><button id="alerts-refresh" class="linkish">↻ Actualiser</button></div>
+          <p id="alerts-status" class="small muted">Ouvre cet onglet pour charger les alertes.</p>
+          <div id="alerts-list"></div>
+        </div>
       </div>
     </aside>
 

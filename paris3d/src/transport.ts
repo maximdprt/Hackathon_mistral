@@ -317,7 +317,7 @@ export interface TransportUi {
 export class Transport {
   private live: Live | null = null;
   private palette = new Map<string, string>();
-  private enabled = new Set<Mode>(['metro', 'tram', 'rail', 'bus']);
+  private enabled = new Set<Mode>(['metro', 'tram', 'rail']); // bus masqués par défaut (carte plus lisible)
   private selected: string | null = null;
   private following = false;
   private generation = 0;
